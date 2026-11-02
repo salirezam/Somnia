@@ -27,10 +27,14 @@ import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Forward10
 import androidx.compose.material.icons.outlined.MicNone
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.Replay10
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -195,7 +199,7 @@ fun SomniaApp(
                     onSeekFraction = viewModel::seekToFraction,
                     onCycleSleepTimer = viewModel::cycleSleepTimer,
                     onSelectVoice = viewModel::selectActiveVoice,
-                    onGenerateAssets = { viewModel.generateStoryAssets(activeStory.id) },
+                    onRegenerateVoice = { viewModel.regenerateStoryVoice(activeStory.id) },
                     onRegenerateCovers = { viewModel.regenerateStoryCovers(activeStory.id) }
                 )
             }
@@ -668,6 +672,11 @@ private fun MiniPlayerBar(
     }
 }
 
+private enum class RegenerateConfirmTarget {
+    COVERS,
+    VOICE
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NowPlayingSheet(
@@ -686,7 +695,7 @@ private fun NowPlayingSheet(
     onSeekFraction: (Float) -> Unit,
     onCycleSleepTimer: () -> Unit,
     onSelectVoice: (String) -> Unit,
-    onGenerateAssets: () -> Unit,
+    onRegenerateVoice: () -> Unit,
     onRegenerateCovers: () -> Unit
 ) {
     val colors = LocalSomniaColors.current
@@ -699,6 +708,8 @@ private fun NowPlayingSheet(
     val totalScenesStr = sceneCount.toLocalizedDigits(uiLanguage)
     var showStoryText by remember { mutableStateOf(false) }
     var isVoicePickerOpen by remember { mutableStateOf(false) }
+    var isOptionsMenuOpen by remember { mutableStateOf(false) }
+    var confirmTarget by remember { mutableStateOf<RegenerateConfirmTarget?>(null) }
 
     Column(
         modifier = Modifier
@@ -708,8 +719,53 @@ private fun NowPlayingSheet(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            Box {
+                IconButton(onClick = { isOptionsMenuOpen = true }) {
+                    Icon(
+                        imageVector = Icons.Outlined.MoreVert,
+                        contentDescription = if (isFa) "گزینه‌های بیشتر" else "More options",
+                        tint = colors.textSecondary
+                    )
+                }
+                DropdownMenu(
+                    expanded = isOptionsMenuOpen,
+                    onDismissRequest = { isOptionsMenuOpen = false },
+                    modifier = Modifier.background(colors.surface)
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = if (isFa) "ساخت مجدد تصاویر صحنه‌ها" else "Regenerate scene covers",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textPrimary
+                            )
+                        },
+                        enabled = !isGenerating,
+                        onClick = {
+                            isOptionsMenuOpen = false
+                            confirmTarget = RegenerateConfirmTarget.COVERS
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = if (isFa) "ساخت مجدد صدای قصه (OmniVoice)" else "Regenerate voice audio (OmniVoice)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textPrimary
+                            )
+                        },
+                        enabled = !isGenerating,
+                        onClick = {
+                            isOptionsMenuOpen = false
+                            confirmTarget = RegenerateConfirmTarget.VOICE
+                        }
+                    )
+                }
+            }
+
             IconButton(onClick = onClose) {
                 Icon(
                     imageVector = Icons.Outlined.Close,
@@ -872,32 +928,80 @@ private fun NowPlayingSheet(
             QuietPillButton(text = voicePillLabel, onClick = { isVoicePickerOpen = true })
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
-
-        val hasOmniAudioForActiveVoice = story.audioPathsByVoice.containsKey(activeVoiceId)
-        val regenCoversLabel = if (isGenerating) {
-            if (isFa) "در حال ساخت خودکار..." else "Generating..."
-        } else {
-            if (isFa) "ساخت مجدد تصاویر صحنه‌ها" else "Regenerate scene covers"
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
-        ) {
-            QuietPillButton(
-                text = regenCoversLabel,
-                onClick = { if (!isGenerating) onRegenerateCovers() }
+        if (isGenerating) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = if (isFa) "در حال ساخت خودکار..." else "Generating in background...",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.accent
             )
-            if (!hasOmniAudioForActiveVoice && !isGenerating) {
-                QuietPillButton(
-                    text = if (isFa) "ساخت صدا (OmniVoice)" else "Generate OmniVoice",
-                    onClick = onGenerateAssets
-                )
-            }
         }
 
         Spacer(modifier = Modifier.height(24.dp))
+    }
+
+    val pendingTarget = confirmTarget
+    if (pendingTarget != null) {
+        val dialogTitle = when (pendingTarget) {
+            RegenerateConfirmTarget.COVERS ->
+                if (isFa) "ساخت مجدد تصاویر صحنه‌ها؟" else "Regenerate scene covers?"
+            RegenerateConfirmTarget.VOICE ->
+                if (isFa) "ساخت مجدد صدای قصه؟" else "Regenerate voice audio?"
+        }
+        val dialogMessage = when (pendingTarget) {
+            RegenerateConfirmTarget.COVERS ->
+                if (isFa) {
+                    "تصاویر فعلی صحنه‌های این قصه با تصاویر کارتونی جدید جایگزین می‌شوند. آیا ادامه می‌دهید؟"
+                } else {
+                    "This will replace the current scene illustrations for this story with newly generated cartoon covers. Continue?"
+                }
+            RegenerateConfirmTarget.VOICE ->
+                if (isFa) {
+                    "صدای این قصه دوباره با مدل OmniVoice و نمونه صداهای فعلی ساخته می‌شود. آیا مطمئن هستید؟"
+                } else {
+                    "This will re-synthesize the story audio with OmniVoice using your current voice samples. Are you sure?"
+                }
+        }
+
+        AlertDialog(
+            onDismissRequest = { confirmTarget = null },
+            containerColor = colors.surface,
+            title = {
+                Text(
+                    text = dialogTitle,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.textPrimary
+                )
+            },
+            text = {
+                Text(
+                    text = dialogMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                QuietPillButton(
+                    text = if (isFa) "بله، ساخته شود" else "Yes, regenerate",
+                    onClick = {
+                        val action = pendingTarget
+                        confirmTarget = null
+                        when (action) {
+                            RegenerateConfirmTarget.COVERS -> onRegenerateCovers()
+                            RegenerateConfirmTarget.VOICE -> onRegenerateVoice()
+                        }
+                    }
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmTarget = null }) {
+                    Text(
+                        text = if (isFa) "انصراف" else "Cancel",
+                        color = colors.textSecondary
+                    )
+                }
+            }
+        )
     }
 
     if (isVoicePickerOpen) {

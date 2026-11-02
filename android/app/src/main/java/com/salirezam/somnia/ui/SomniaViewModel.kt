@@ -431,6 +431,20 @@ class SomniaViewModel : ViewModel() {
         }
     }
 
+    fun regenerateStoryVoice(storyId: String) {
+        val somniaStorage = storage ?: return
+        if (storyId in _state.value.generatingStoryIds) return
+        _state.update { it.copy(generatingStoryIds = it.generatingStoryIds + storyId) }
+
+        viewModelScope.launch {
+            try {
+                generateStoryVoicesInternal(somniaStorage, storyId, forceRegenerate = true)
+            } finally {
+                _state.update { it.copy(generatingStoryIds = it.generatingStoryIds - storyId) }
+            }
+        }
+    }
+
     fun generateStoryAssets(storyId: String) {
         val somniaStorage = storage ?: return
         if (storyId in _state.value.generatingStoryIds) return
@@ -439,42 +453,49 @@ class SomniaViewModel : ViewModel() {
         viewModelScope.launch {
             try {
                 generateSceneCoversInternal(somniaStorage, storyId, forceRegenerate = false, variationSeed = 0)
-
-                val latestStory = _state.value.stories.find { it.id == storyId } ?: return@launch
-                val voicesMap = _state.value.voices.associateBy { it.id }
-                val refText = if (latestStory.language == StoryLanguage.FA) {
-                    SomniaCloudGenerator.DEFAULT_REF_TEXT_FA
-                } else {
-                    SomniaCloudGenerator.DEFAULT_REF_TEXT_EN
-                }
-
-                for (voiceId in latestStory.enabledVoiceIds) {
-                    val existingPath = latestStory.audioPathsByVoice[voiceId]
-                    if (existingPath != null && File(existingPath).exists()) continue
-
-                    val voiceProfile = voicesMap[voiceId]
-                    val sampleFile = voiceProfile?.sampleFilePath?.let { File(it) }?.takeIf { it.exists() }
-                    val destAudio = File(somniaStorage.audioDir, "${latestStory.id}_${voiceId}.wav")
-
-                    val audioOk = cloudGenerator.generateStoryAudio(
-                        storyText = latestStory.text,
-                        language = latestStory.language,
-                        voiceSampleFile = sampleFile,
-                        refText = refText,
-                        destAudioFile = destAudio
-                    )
-                    if (audioOk) {
-                        updateStoryById(storyId) { s ->
-                            val updatedMap = s.audioPathsByVoice + (voiceId to destAudio.absolutePath)
-                            s.copy(
-                                audioPathsByVoice = updatedMap,
-                                isAudioReady = true
-                            )
-                        }
-                    }
-                }
+                generateStoryVoicesInternal(somniaStorage, storyId, forceRegenerate = false)
             } finally {
                 _state.update { it.copy(generatingStoryIds = it.generatingStoryIds - storyId) }
+            }
+        }
+    }
+
+    private suspend fun generateStoryVoicesInternal(
+        somniaStorage: SomniaStorage,
+        storyId: String,
+        forceRegenerate: Boolean
+    ) {
+        val latestStory = _state.value.stories.find { it.id == storyId } ?: return
+        val voicesMap = _state.value.voices.associateBy { it.id }
+        val refText = if (latestStory.language == StoryLanguage.FA) {
+            SomniaCloudGenerator.DEFAULT_REF_TEXT_FA
+        } else {
+            SomniaCloudGenerator.DEFAULT_REF_TEXT_EN
+        }
+
+        for (voiceId in latestStory.enabledVoiceIds) {
+            val existingPath = latestStory.audioPathsByVoice[voiceId]
+            if (!forceRegenerate && existingPath != null && File(existingPath).exists()) continue
+
+            val voiceProfile = voicesMap[voiceId]
+            val sampleFile = voiceProfile?.sampleFilePath?.let { File(it) }?.takeIf { it.exists() }
+            val destAudio = File(somniaStorage.audioDir, "${latestStory.id}_${voiceId}.wav")
+
+            val audioOk = cloudGenerator.generateStoryAudio(
+                storyText = latestStory.text,
+                language = latestStory.language,
+                voiceSampleFile = sampleFile,
+                refText = refText,
+                destAudioFile = destAudio
+            )
+            if (audioOk) {
+                updateStoryById(storyId) { s ->
+                    val updatedMap = s.audioPathsByVoice + (voiceId to destAudio.absolutePath)
+                    s.copy(
+                        audioPathsByVoice = updatedMap,
+                        isAudioReady = true
+                    )
+                }
             }
         }
     }
