@@ -204,9 +204,9 @@ fun buildStoryScenes(
         else -> 3
     }
 
-    val chunks = if (sentences.size >= 2) {
+    val chunks: List<String> = if (sentences.size >= 2) {
         val groupSize = (sentences.size + targetSceneCount - 1) / targetSceneCount
-        sentences.chunked(groupSize.coerceAtLeast(1))
+        sentences.chunked(groupSize.coerceAtLeast(1)).map { it.joinToString(" ") }
     } else {
         val words = storyText.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
         val groupSize = (words.size + 2) / 3
