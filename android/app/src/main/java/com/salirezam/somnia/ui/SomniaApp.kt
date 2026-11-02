@@ -199,7 +199,9 @@ fun SomniaApp(
                     onSeekFraction = viewModel::seekToFraction,
                     onCycleSleepTimer = viewModel::cycleSleepTimer,
                     onSelectVoice = viewModel::selectActiveVoice,
-                    onRegenerateVoice = { viewModel.regenerateStoryVoice(activeStory.id) },
+                    onRegenerateVoice = { voiceIds ->
+                        viewModel.regenerateStoryVoice(activeStory.id, voiceIds)
+                    },
                     onRegenerateCovers = { viewModel.regenerateStoryCovers(activeStory.id) }
                 )
             }
@@ -695,7 +697,7 @@ private fun NowPlayingSheet(
     onSeekFraction: (Float) -> Unit,
     onCycleSleepTimer: () -> Unit,
     onSelectVoice: (String) -> Unit,
-    onRegenerateVoice: () -> Unit,
+    onRegenerateVoice: (List<String>) -> Unit,
     onRegenerateCovers: () -> Unit
 ) {
     val colors = LocalSomniaColors.current
@@ -710,6 +712,9 @@ private fun NowPlayingSheet(
     var isVoicePickerOpen by remember { mutableStateOf(false) }
     var isOptionsMenuOpen by remember { mutableStateOf(false) }
     var confirmTarget by remember { mutableStateOf<RegenerateConfirmTarget?>(null) }
+    var selectedRegenVoiceIds by remember(activeVoiceId) {
+        mutableStateOf(setOf(activeVoiceId))
+    }
 
     Column(
         modifier = Modifier
@@ -760,6 +765,7 @@ private fun NowPlayingSheet(
                         enabled = !isGenerating,
                         onClick = {
                             isOptionsMenuOpen = false
+                            selectedRegenVoiceIds = setOf(activeVoiceId)
                             confirmTarget = RegenerateConfirmTarget.VOICE
                         }
                     )
@@ -948,20 +954,6 @@ private fun NowPlayingSheet(
             RegenerateConfirmTarget.VOICE ->
                 if (isFa) "ساخت مجدد صدای قصه؟" else "Regenerate voice audio?"
         }
-        val dialogMessage = when (pendingTarget) {
-            RegenerateConfirmTarget.COVERS ->
-                if (isFa) {
-                    "تصاویر فعلی صحنه‌های این قصه با تصاویر کارتونی جدید جایگزین می‌شوند. آیا ادامه می‌دهید؟"
-                } else {
-                    "This will replace the current scene illustrations for this story with newly generated cartoon covers. Continue?"
-                }
-            RegenerateConfirmTarget.VOICE ->
-                if (isFa) {
-                    "صدای این قصه دوباره با مدل OmniVoice و نمونه صداهای فعلی ساخته می‌شود. آیا مطمئن هستید؟"
-                } else {
-                    "This will re-synthesize the story audio with OmniVoice using your current voice samples. Are you sure?"
-                }
-        }
 
         AlertDialog(
             onDismissRequest = { confirmTarget = null },
@@ -974,21 +966,103 @@ private fun NowPlayingSheet(
                 )
             },
             text = {
-                Text(
-                    text = dialogMessage,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textSecondary
-                )
+                if (pendingTarget == RegenerateConfirmTarget.COVERS) {
+                    Text(
+                        text = if (isFa) {
+                            "تصاویر فعلی صحنه‌های این قصه با تصاویر کارتونی جدید جایگزین می‌شوند. آیا ادامه می‌دهید؟"
+                        } else {
+                            "This will replace the current scene illustrations for this story with newly generated cartoon covers. Continue?"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary
+                    )
+                } else {
+                    val candidateVoices = voices.filter { it.id in story.enabledVoiceIds }.ifEmpty { voices }
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (isFa) {
+                                    "کدام صدا دوباره با OmniVoice ساخته شود؟"
+                                } else {
+                                    "Which voice(s) should be regenerated?"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (candidateVoices.size > 1) {
+                                val allSelected = selectedRegenVoiceIds.size == candidateVoices.size
+                                TextButton(
+                                    onClick = {
+                                        selectedRegenVoiceIds = if (allSelected) {
+                                            setOf(activeVoiceId)
+                                        } else {
+                                            candidateVoices.map { it.id }.toSet()
+                                        }
+                                    }
+                                ) {
+                                    Text(
+                                        text = if (allSelected) {
+                                            if (isFa) "فقط فعلی" else "Only current"
+                                        } else {
+                                            if (isFa) "همه صداها" else "All voices"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.accent
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        HorizontalDivider(color = colors.divider, thickness = 1.dp)
+
+                        candidateVoices.forEach { voice ->
+                            val isChosen = voice.id in selectedRegenVoiceIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        selectedRegenVoiceIds = if (isChosen && selectedRegenVoiceIds.size > 1) {
+                                            selectedRegenVoiceIds - voice.id
+                                        } else {
+                                            selectedRegenVoiceIds + voice.id
+                                        }
+                                    }
+                                    .padding(vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = voice.displayName(uiLanguage),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = if (isChosen) colors.accent else colors.textPrimary
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isChosen) colors.accent else colors.divider)
+                                )
+                            }
+                            HorizontalDivider(color = colors.divider, thickness = 1.dp)
+                        }
+                    }
+                }
             },
             confirmButton = {
                 QuietPillButton(
                     text = if (isFa) "بله، ساخته شود" else "Yes, regenerate",
                     onClick = {
                         val action = pendingTarget
+                        val chosenIds = voices.map { it.id }.filter { it in selectedRegenVoiceIds }
                         confirmTarget = null
                         when (action) {
                             RegenerateConfirmTarget.COVERS -> onRegenerateCovers()
-                            RegenerateConfirmTarget.VOICE -> onRegenerateVoice()
+                            RegenerateConfirmTarget.VOICE -> onRegenerateVoice(chosenIds)
                         }
                     }
                 )

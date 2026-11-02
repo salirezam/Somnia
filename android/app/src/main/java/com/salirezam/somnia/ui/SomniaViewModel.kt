@@ -431,14 +431,19 @@ class SomniaViewModel : ViewModel() {
         }
     }
 
-    fun regenerateStoryVoice(storyId: String) {
+    fun regenerateStoryVoice(storyId: String, targetVoiceIds: List<String> = emptyList()) {
         val somniaStorage = storage ?: return
         if (storyId in _state.value.generatingStoryIds) return
         _state.update { it.copy(generatingStoryIds = it.generatingStoryIds + storyId) }
 
         viewModelScope.launch {
             try {
-                generateStoryVoicesInternal(somniaStorage, storyId, forceRegenerate = true)
+                generateStoryVoicesInternal(
+                    somniaStorage = somniaStorage,
+                    storyId = storyId,
+                    forceRegenerate = true,
+                    targetVoiceIds = targetVoiceIds
+                )
             } finally {
                 _state.update { it.copy(generatingStoryIds = it.generatingStoryIds - storyId) }
             }
@@ -463,7 +468,8 @@ class SomniaViewModel : ViewModel() {
     private suspend fun generateStoryVoicesInternal(
         somniaStorage: SomniaStorage,
         storyId: String,
-        forceRegenerate: Boolean
+        forceRegenerate: Boolean,
+        targetVoiceIds: List<String> = emptyList()
     ) {
         val latestStory = _state.value.stories.find { it.id == storyId } ?: return
         val voicesMap = _state.value.voices.associateBy { it.id }
@@ -473,7 +479,9 @@ class SomniaViewModel : ViewModel() {
             SomniaCloudGenerator.DEFAULT_REF_TEXT_EN
         }
 
-        for (voiceId in latestStory.enabledVoiceIds) {
+        val voiceIdsToSynthesize = targetVoiceIds.ifEmpty { latestStory.enabledVoiceIds }
+
+        for (voiceId in voiceIdsToSynthesize) {
             val existingPath = latestStory.audioPathsByVoice[voiceId]
             if (!forceRegenerate && existingPath != null && File(existingPath).exists()) continue
 
@@ -491,7 +499,13 @@ class SomniaViewModel : ViewModel() {
             if (audioOk) {
                 updateStoryById(storyId) { s ->
                     val updatedMap = s.audioPathsByVoice + (voiceId to destAudio.absolutePath)
+                    val updatedEnabled = if (voiceId in s.enabledVoiceIds) {
+                        s.enabledVoiceIds
+                    } else {
+                        s.enabledVoiceIds + voiceId
+                    }
                     s.copy(
+                        enabledVoiceIds = updatedEnabled,
                         audioPathsByVoice = updatedMap,
                         isAudioReady = true
                     )
