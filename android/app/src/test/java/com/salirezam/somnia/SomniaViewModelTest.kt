@@ -20,7 +20,7 @@ class SomniaViewModelTest {
     }
 
     @Test
-    fun cyclingThemeAndPlaylistVoicePreservesStateIntegrity() {
+    fun cyclingThemeAndSelectingPlaylistVoicePreservesStateIntegrity() {
         val vm = SomniaViewModel()
         assertEquals(ThemeMode.DARK, vm.state.value.themeMode)
 
@@ -31,10 +31,12 @@ class SomniaViewModelTest {
         assertEquals(ThemeMode.SYSTEM, vm.state.value.themeMode)
 
         val playlist = vm.state.value.playlists.first()
-        val initialVoice = playlist.entries.first().voiceId
-        vm.cyclePlaylistEntryVoice(playlist.id, 0)
+        vm.setPlaylistEntryVoice(playlist.id, 0, "voice_mom")
         val updatedVoice = vm.state.value.playlists.first().entries.first().voiceId
-        assertTrue(initialVoice != updatedVoice)
+        assertEquals("voice_mom", updatedVoice)
+
+        vm.selectActiveVoice("voice_grandma")
+        assertEquals("voice_grandma", vm.state.value.activeVoiceId)
     }
 
     @Test

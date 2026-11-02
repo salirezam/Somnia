@@ -112,28 +112,20 @@ class SomniaViewModel : ViewModel() {
         }
     }
 
-    fun cycleActiveVoice() {
+    fun selectActiveVoice(voiceId: String) {
         _state.update { current ->
-            if (current.voices.isEmpty()) return@update current
-            val idx = current.voices.indexOfFirst { it.id == current.activeVoiceId }.coerceAtLeast(0)
-            val nextVoice = current.voices[(idx + 1) % current.voices.size]
-            current.copy(activeVoiceId = nextVoice.id)
+            if (current.voices.none { it.id == voiceId }) current
+            else current.copy(activeVoiceId = voiceId)
         }
     }
 
-    fun cyclePlaylistEntryVoice(playlistId: String, entryIndex: Int) {
+    fun setPlaylistEntryVoice(playlistId: String, entryIndex: Int, voiceId: String) {
         _state.update { current ->
-            val voices = current.voices
-            if (voices.isEmpty()) return@update current
+            if (current.voices.none { it.id == voiceId }) return@update current
             val updatedPlaylists = current.playlists.map { pl ->
                 if (pl.id != playlistId) return@map pl
                 val updatedEntries = pl.entries.mapIndexed { idx, entry ->
-                    if (idx != entryIndex) entry
-                    else {
-                        val vIdx = voices.indexOfFirst { it.id == entry.voiceId }.coerceAtLeast(0)
-                        val nextVoice = voices[(vIdx + 1) % voices.size]
-                        entry.copy(voiceId = nextVoice.id)
-                    }
+                    if (idx == entryIndex) entry.copy(voiceId = voiceId) else entry
                 }
                 pl.copy(entries = updatedEntries)
             }

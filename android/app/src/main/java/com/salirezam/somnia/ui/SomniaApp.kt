@@ -46,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,8 +55,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.salirezam.somnia.model.Playlist
 import com.salirezam.somnia.model.Story
@@ -130,10 +133,11 @@ fun SomniaApp(viewModel: SomniaViewModel) {
                     SomniaTab.PLAYLISTS -> PlaylistsScreen(
                         playlists = state.playlists,
                         storiesById = state.stories.associateBy { it.id },
+                        voices = state.voices,
                         uiLanguage = state.uiLanguage,
                         resolveVoiceName = { id -> state.voiceById(id).displayName(state.uiLanguage) },
                         onPlayEntry = { story, voiceId -> viewModel.playStory(story, voiceId) },
-                        onCycleEntryVoice = viewModel::cyclePlaylistEntryVoice
+                        onSelectEntryVoice = viewModel::setPlaylistEntryVoice
                     )
 
                     SomniaTab.VOICES -> VoicesScreen(
@@ -154,6 +158,8 @@ fun SomniaApp(viewModel: SomniaViewModel) {
             ) {
                 NowPlayingSheet(
                     story = activeStory,
+                    voices = state.voices,
+                    activeVoiceId = state.activeVoiceId,
                     voiceName = activeVoice.displayName(state.uiLanguage),
                     uiLanguage = state.uiLanguage,
                     isPlaying = state.isPlaying,
@@ -164,7 +170,7 @@ fun SomniaApp(viewModel: SomniaViewModel) {
                     onSeekBy = viewModel::seekBySeconds,
                     onSeekFraction = viewModel::seekToFraction,
                     onCycleSleepTimer = viewModel::cycleSleepTimer,
-                    onCycleVoice = viewModel::cycleActiveVoice
+                    onSelectVoice = viewModel::selectActiveVoice
                 )
             }
         }
@@ -326,17 +332,20 @@ private fun StoriesScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PlaylistsScreen(
     playlists: List<Playlist>,
     storiesById: Map<String, Story>,
+    voices: List<VoiceProfile>,
     uiLanguage: StoryLanguage,
     resolveVoiceName: (String) -> String,
     onPlayEntry: (Story, String) -> Unit,
-    onCycleEntryVoice: (String, Int) -> Unit
+    onSelectEntryVoice: (String, Int, String) -> Unit
 ) {
     val colors = LocalSomniaColors.current
     val isFa = uiLanguage == StoryLanguage.FA
+    var pickerTarget by remember { mutableStateOf<Triple<String, Int, String>?>(null) }
 
     LazyColumn(modifier = Modifier.fillMaxSize()) {
         items(playlists, key = { it.id }) { playlist ->
@@ -377,12 +386,31 @@ private fun PlaylistsScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         QuietPillButton(
                             text = voiceName,
-                            onClick = { onCycleEntryVoice(playlist.id, index) }
+                            onClick = { pickerTarget = Triple(playlist.id, index, entry.voiceId) }
                         )
                     }
                     HorizontalDivider(color = colors.divider, thickness = 1.dp)
                 }
             }
+        }
+    }
+
+    val activeTarget = pickerTarget
+    if (activeTarget != null) {
+        ModalBottomSheet(
+            onDismissRequest = { pickerTarget = null },
+            containerColor = colors.surface,
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        ) {
+            VoicePickerSheet(
+                voices = voices,
+                selectedVoiceId = activeTarget.third,
+                uiLanguage = uiLanguage,
+                onSelectVoice = { chosenId ->
+                    onSelectEntryVoice(activeTarget.first, activeTarget.second, chosenId)
+                    pickerTarget = null
+                }
+            )
         }
     }
 }
@@ -517,9 +545,12 @@ private fun MiniPlayerBar(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NowPlayingSheet(
     story: Story,
+    voices: List<VoiceProfile>,
+    activeVoiceId: String,
     voiceName: String,
     uiLanguage: StoryLanguage,
     isPlaying: Boolean,
@@ -530,13 +561,14 @@ private fun NowPlayingSheet(
     onSeekBy: (Int) -> Unit,
     onSeekFraction: (Float) -> Unit,
     onCycleSleepTimer: () -> Unit,
-    onCycleVoice: () -> Unit
+    onSelectVoice: (String) -> Unit
 ) {
     val colors = LocalSomniaColors.current
     val isFa = uiLanguage == StoryLanguage.FA
     val totalSeconds = (story.durationMinutes * 60).coerceAtLeast(60)
     val fraction = (elapsedSeconds.toFloat() / totalSeconds.toFloat()).coerceIn(0f, 1f)
     var showStoryText by remember { mutableStateOf(false) }
+    var isVoicePickerOpen by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -610,75 +642,81 @@ private fun NowPlayingSheet(
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        Slider(
-            value = fraction,
-            onValueChange = onSeekFraction,
-            colors = SliderDefaults.colors(
-                thumbColor = colors.accent,
-                activeTrackColor = colors.accent,
-                inactiveTrackColor = colors.divider
-            )
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = formatSeconds(elapsedSeconds, uiLanguage),
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.textSecondary
-            )
-            Text(
-                text = formatSeconds(totalSeconds, uiLanguage),
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.textSecondary
-            )
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Slider(
+                    value = fraction,
+                    onValueChange = onSeekFraction,
+                    colors = SliderDefaults.colors(
+                        thumbColor = colors.accent,
+                        activeTrackColor = colors.accent,
+                        inactiveTrackColor = colors.divider
+                    )
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = formatSeconds(elapsedSeconds, uiLanguage),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textSecondary
+                    )
+                    Text(
+                        text = formatSeconds(totalSeconds, uiLanguage),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textSecondary
+                    )
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(20.dp))
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(28.dp)
-        ) {
-            IconButton(
-                onClick = { onSeekBy(-15) },
-                modifier = Modifier.size(48.dp)
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(28.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Replay10,
-                    contentDescription = "Rewind 15 seconds",
-                    tint = colors.textSecondary,
-                    modifier = Modifier.size(28.dp)
-                )
-            }
+                IconButton(
+                    onClick = { onSeekBy(-15) },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Replay10,
+                        contentDescription = "Rewind 15 seconds",
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
 
-            Box(
-                modifier = Modifier
-                    .size(72.dp)
-                    .clip(CircleShape)
-                    .background(colors.accent)
-                    .clickable(onClick = onPlayPause),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                    contentDescription = if (isPlaying) "Pause" else "Play",
-                    tint = colors.onAccent,
-                    modifier = Modifier.size(34.dp)
-                )
-            }
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .background(colors.accent)
+                        .clickable(onClick = onPlayPause),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        tint = colors.onAccent,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
 
-            IconButton(
-                onClick = { onSeekBy(15) },
-                modifier = Modifier.size(48.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Forward10,
-                    contentDescription = "Forward 15 seconds",
-                    tint = colors.textSecondary,
-                    modifier = Modifier.size(28.dp)
-                )
+                IconButton(
+                    onClick = { onSeekBy(15) },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Forward10,
+                        contentDescription = "Forward 15 seconds",
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
             }
         }
 
@@ -697,13 +735,32 @@ private fun NowPlayingSheet(
             horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)
         ) {
             QuietPillButton(text = sleepLabel, onClick = onCycleSleepTimer)
-            QuietPillButton(text = voicePillLabel, onClick = onCycleVoice)
+            QuietPillButton(text = voicePillLabel, onClick = { isVoicePickerOpen = true })
         }
 
         Spacer(modifier = Modifier.height(28.dp))
     }
+
+    if (isVoicePickerOpen) {
+        ModalBottomSheet(
+            onDismissRequest = { isVoicePickerOpen = false },
+            containerColor = colors.surface,
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        ) {
+            VoicePickerSheet(
+                voices = voices,
+                selectedVoiceId = activeVoiceId,
+                uiLanguage = uiLanguage,
+                onSelectVoice = { chosenId ->
+                    onSelectVoice(chosenId)
+                    isVoicePickerOpen = false
+                }
+            )
+        }
+    }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AddStorySheet(
     uiLanguage: StoryLanguage,
@@ -717,6 +774,7 @@ private fun AddStorySheet(
     var text by remember { mutableStateOf("") }
     var storyLang by remember { mutableStateOf(uiLanguage) }
     var selectedVoiceId by remember { mutableStateOf(voices.firstOrNull()?.id ?: "voice_dad") }
+    var isVoicePickerOpen by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -763,10 +821,7 @@ private fun AddStorySheet(
             val currentVoice = voices.find { it.id == selectedVoiceId } ?: voices.first()
             QuietPillButton(
                 text = currentVoice.displayName(uiLanguage),
-                onClick = {
-                    val idx = voices.indexOfFirst { it.id == selectedVoiceId }.coerceAtLeast(0)
-                    selectedVoiceId = voices[(idx + 1) % voices.size].id
-                }
+                onClick = { isVoicePickerOpen = true }
             )
         }
 
@@ -784,6 +839,90 @@ private fun AddStorySheet(
                 text = if (isFa) "ذخیره قصه و ساخت تصویر" else "Save story & cover",
                 onClick = { onSave(title, text, storyLang, selectedVoiceId) }
             )
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+    }
+
+    if (isVoicePickerOpen) {
+        ModalBottomSheet(
+            onDismissRequest = { isVoicePickerOpen = false },
+            containerColor = colors.surface,
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        ) {
+            VoicePickerSheet(
+                voices = voices,
+                selectedVoiceId = selectedVoiceId,
+                uiLanguage = uiLanguage,
+                onSelectVoice = { chosenId ->
+                    selectedVoiceId = chosenId
+                    isVoicePickerOpen = false
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun VoicePickerSheet(
+    voices: List<VoiceProfile>,
+    selectedVoiceId: String,
+    uiLanguage: StoryLanguage,
+    onSelectVoice: (String) -> Unit
+) {
+    val colors = LocalSomniaColors.current
+    val isFa = uiLanguage == StoryLanguage.FA
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 12.dp)
+    ) {
+        Text(
+            text = if (isFa) "انتخاب صدا" else "Choose a voice",
+            style = MaterialTheme.typography.titleLarge,
+            color = colors.textPrimary
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        HorizontalDivider(color = colors.divider, thickness = 1.dp)
+
+        voices.forEach { voice ->
+            val isSelected = voice.id == selectedVoiceId
+            val secs = voice.sampleSeconds.toLocalizedDigits(uiLanguage)
+            val subtitle = if (voice.isReady) {
+                if (isFa) "آماده ($secs ثانیه نمونه)" else "Ready (${secs}s sample)"
+            } else {
+                if (isFa) "نیاز به ضبط نمونه" else "Needs recording"
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSelectVoice(voice.id) }
+                    .padding(vertical = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = voice.displayName(uiLanguage),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (isSelected) colors.accent else colors.textPrimary
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(14.dp)
+                        .clip(CircleShape)
+                        .background(if (isSelected) colors.accent else colors.divider)
+                )
+            }
+            HorizontalDivider(color = colors.divider, thickness = 1.dp)
         }
         Spacer(modifier = Modifier.height(16.dp))
     }
