@@ -76,6 +76,14 @@ class SomniaViewModel : ViewModel() {
         if (loaded != null) {
             _state.value = loaded
         }
+        // Automatically ensure covers & initial audio exist for stories on startup
+        _state.value.stories.forEach { story ->
+            val missingCovers = story.scenes.any { sc -> sc.localImagePath == null || !File(sc.localImagePath).exists() }
+            val missingDefaultAudio = story.audioPathForVoice(story.defaultVoiceId)?.let { !File(it).exists() } ?: true
+            if (missingCovers || missingDefaultAudio) {
+                generateStoryAssets(story.id)
+            }
+        }
     }
 
     private fun updateAndPersist(transform: (SomniaUiState) -> SomniaUiState) {
@@ -126,6 +134,10 @@ class SomniaViewModel : ViewModel() {
                 elapsedSeconds = if (isSameStory) current.elapsedSeconds else 0,
                 isPlayerSheetOpen = openSheet
             )
+        }
+        val currentAudioPath = story.audioPathsByVoice[voiceId]
+        if (storage != null && (currentAudioPath == null || !File(currentAudioPath).exists())) {
+            regenerateStoryVoice(story.id, listOf(voiceId))
         }
     }
 
@@ -234,6 +246,13 @@ class SomniaViewModel : ViewModel() {
             if (current.voices.none { it.id == voiceId }) current
             else current.copy(activeVoiceId = voiceId)
         }
+        val activeStory = _state.value.activeStory
+        if (storage != null && activeStory != null) {
+            val audioPath = activeStory.audioPathsByVoice[voiceId]
+            if (audioPath == null || !File(audioPath).exists()) {
+                regenerateStoryVoice(activeStory.id, listOf(voiceId))
+            }
+        }
     }
 
     fun setPlaylistEntryVoice(playlistId: String, entryIndex: Int, voiceId: String) {
@@ -324,6 +343,9 @@ class SomniaViewModel : ViewModel() {
         val cleanEn = nameEn.trim().ifEmpty { cleanFa }
         if (cleanFa.isEmpty()) return
 
+        val savedVoiceId = existingId ?: "voice_${System.currentTimeMillis()}"
+        val isNewVoice = existingId == null
+
         updateAndPersist { current ->
             val updatedVoices = if (existingId != null && current.voices.any { it.id == existingId }) {
                 current.voices.map { existing ->
@@ -339,7 +361,7 @@ class SomniaViewModel : ViewModel() {
                 }
             } else {
                 val newVoice = VoiceProfile(
-                    id = "voice_${System.currentTimeMillis()}",
+                    id = savedVoiceId,
                     nameFa = cleanFa,
                     nameEn = cleanEn,
                     sampleSeconds = sampleSeconds.coerceAtLeast(1),
@@ -349,11 +371,50 @@ class SomniaViewModel : ViewModel() {
                 )
                 current.voices + newVoice
             }
+
+            val updatedStories = if (isNewVoice) {
+                current.stories.map { st ->
+                    if (savedVoiceId in st.enabledVoiceIds) st
+                    else st.copy(enabledVoiceIds = st.enabledVoiceIds + savedVoiceId)
+                }
+            } else {
+                current.stories
+            }
+
             current.copy(
                 voices = updatedVoices,
+                stories = updatedStories,
                 isRecordVoiceOpen = false,
                 editingVoice = null
             )
+        }
+
+        // Automatically generate story audio for this newly recorded/edited voice across all stories
+        if (storage != null) {
+            generateVoiceAcrossAllStories(savedVoiceId)
+        }
+    }
+
+    private fun generateVoiceAcrossAllStories(voiceId: String) {
+        val somniaStorage = storage ?: return
+        val storyIds = _state.value.stories
+            .filter { voiceId in it.enabledVoiceIds }
+            .map { it.id }
+
+        viewModelScope.launch {
+            for (storyId in storyIds) {
+                _state.update { it.copy(generatingStoryIds = it.generatingStoryIds + storyId) }
+                try {
+                    generateStoryVoicesInternal(
+                        somniaStorage = somniaStorage,
+                        storyId = storyId,
+                        forceRegenerate = true,
+                        targetVoiceIds = listOf(voiceId)
+                    )
+                } finally {
+                    _state.update { it.copy(generatingStoryIds = it.generatingStoryIds - storyId) }
+                }
+            }
         }
     }
 
@@ -487,16 +548,24 @@ class SomniaViewModel : ViewModel() {
 
             val voiceProfile = voicesMap[voiceId]
             val sampleFile = voiceProfile?.sampleFilePath?.let { File(it) }?.takeIf { it.exists() }
-            val destAudio = File(somniaStorage.audioDir, "${latestStory.id}_${voiceId}.wav")
+            val stamp = if (forceRegenerate) "_${System.currentTimeMillis() and 0xffff}" else ""
+            val destAudio = File(somniaStorage.audioDir, "${latestStory.id}_${voiceId}${stamp}.wav")
+            val isFemale = voiceId.contains("mom") || voiceId.contains("grandma") ||
+                voiceProfile?.nameFa?.contains("مامان") == true ||
+                voiceProfile?.nameFa?.contains("مادر") == true
 
             val audioOk = cloudGenerator.generateStoryAudio(
                 storyText = latestStory.text,
                 language = latestStory.language,
                 voiceSampleFile = sampleFile,
                 refText = refText,
-                destAudioFile = destAudio
+                destAudioFile = destAudio,
+                isFemaleVoice = isFemale
             )
             if (audioOk) {
+                if (forceRegenerate && existingPath != null && existingPath != destAudio.absolutePath) {
+                    runCatching { File(existingPath).delete() }
+                }
                 updateStoryById(storyId) { s ->
                     val updatedMap = s.audioPathsByVoice + (voiceId to destAudio.absolutePath)
                     val updatedEnabled = if (voiceId in s.enabledVoiceIds) {
@@ -534,7 +603,10 @@ class SomniaViewModel : ViewModel() {
             val ok = cloudGenerator.generateCoverImage(
                 prompt = scene.prompt,
                 destFile = coverFile,
-                variationSeed = variationSeed + scene.index * 37
+                variationSeed = variationSeed + scene.index * 37,
+                motif = scene.motif,
+                sceneIndex = scene.index,
+                totalScenes = scenesToProcess.size
             )
             if (ok) {
                 updateStoryById(storyId) { s ->
@@ -635,13 +707,41 @@ private fun createInitialStory(
     )
 }
 
+fun builtInStoryDefaultText(storyId: String): String? = when (storyId) {
+    "story_bunny" ->
+        "یکی بود، یکی نبود، زیر گنبد کبود، در جنگلی سبز و آرام خرگوش کوچولویی به اسم پنبه زندگی می‌کرد. پنبه گوش‌های دراز و نرم داشت و هر روز عصر وقتی خورشید پشت تپه‌های مخملی غروب می‌کرد، کنار جویبار می‌نشست و به صدای آرام آب گوش می‌داد.\n" +
+            "یک شب که آسمان پر از ستاره‌های درخشان شده بود، پنبه دید یک ستاره‌ی نقره‌ای بالای درخت بلوط کهنسال چشمک می‌زند. او با کنجکاوی و شادی از تپه‌ی خزه‌پوش بالا رفت تا به ستاره نزدیک‌تر شود و نور گرم و مهربانش را از نزدیک ببیند.\n" +
+            "ناگهان از لابه‌لای شاخه‌های تاریک، صدای خش‌خش نرمی آمد و چند کرم شب‌تاب طلایی دور پنبه شروع به رقصیدن کردند. کرم‌های شب‌تاب راه لانه را مثل فانوس‌های کوچک برایش روشن کردند و گفتند که ستاره‌ی نقره‌ای هر شب مراقب خواب همه‌ی بچه‌های جنگل است.\n" +
+            "پنبه با دلی آرام به لانه‌ی گرم و نرمش برگشت و پتوی برگی‌اش را روی خودش کشید. او آرزوهای قشنگش را آهسته در گوش نسیم شبانه زمزمه کرد، چشم‌هایش را بست و با لبخندی شیرین به خوابی عمیق و آرام فرو رفت."
+
+    "story_bear" ->
+        "در دامنه‌ی کوهستان برفی، خرس قهوه‌ای کوچکی به اسم فندق در کلبه‌ی چوبی و گرمش زندگی می‌کرد. هر شب وقتی مادرش چراغ نفتی را کم‌نور می‌کرد، فندق شال‌گردن پشمی‌اش را دور گردنش می‌پیچید و از پشت پنجره به ماه گرد و طلایی نگاه می‌کرد.\n" +
+            "امشب یک ابر پنبه‌ای و سفید درست جلوی پنجره‌ی اتاق فندق پایین آمد و آرام ایستاد. فندق با خوشحالی روی ابر نرم پرید و ابر مثل یک قایق آرام در دریای سرمه‌ای آسمان به سمت ماه حرکت کرد.\n" +
+            "در میانه‌ی راه، ستاره‌های کوچک دور ابر جمع شدند و با صدای بلورین و آرام برای فندق قصه گفتند. نسیم شبانه بوی کاج و عسل می‌داد و تمام آسمان پر از نور ملایم و طلایی شده بود.\n" +
+            "وقتی ابر دوباره فندق را به تخت‌خواب گرمش برگرداند، پلک‌های خرس کوچولو سنگین شده بود. او خمیازه‌ی نرمی کشید، سرش را روی بالش پر گذاشت و تا صبح خواب سفرهای قشنگ به آسمان را دید."
+
+    "story_lullaby" ->
+        "وقتی چراغ‌های خانه‌ها یکی‌یکی خاموش می‌شوند و سکوت شیرین شب همه‌جا را پر می‌کند، جنگل قدیمی بیدار می‌شود تا لالایی شبانه‌اش را بخواند. برگ‌های درخت بید با وزش نسیم خنک به هم می‌خورند و آهنگی ملایم و آرام می‌سازند.\n" +
+            "بر فراز بلندترین شاخه‌ی درخت بید، جغد دانا و مهربانی با پرهای نقره‌ای نشسته است. او فانوس کوچکش را روشن می‌کند تا هیچ پرنده و سنجاب کوچولویی از تاریکی شب نترسد.\n" +
+            "جغد مهربان آرام‌ترین لالایی جنگل را آغاز می‌کند؛ صدایی گرم و دل‌نشین که از میان درختان می‌گذرد و به اتاق همه‌ی بچه‌ها می‌رسد. با هر نت از این لالایی، گل‌های شب‌بو عطر خوشی در هوا پخش می‌کنند و ستاره‌ها نورشان را ملایم‌تر می‌کنند.\n" +
+            "حالا دیگر تمام جوجه‌ها و سنجاب‌های جنگل در لانه‌هایشان چشم‌هایشان را بسته‌اند. وقت خواب است عزیزم؛ چشم‌های قشنگت را ببند و بگذار لالایی شبانه تو را به دنیای رویاهای شیرین ببرد."
+
+    "story_cotton_en" ->
+        "Once upon a time, in a quiet emerald forest surrounded by misty hills, there lived a little white bunny named Cotton. Every evening when the golden sun dipped below the horizon, the forest grew peaceful and still.\n" +
+            "One starry night, Cotton hopped along the soft mossy path to visit the old willow tree by the silver brook. Along the way, friendly golden fireflies drifted out from the ferns, lighting up the twilight like tiny floating lanterns.\n" +
+            "Near the hollow of the willow tree, a gentle breeze rustled the leaves in a soft, rhythmic hush. Wise Old Owl looked down with a warm smile and told Cotton that the crescent moon was watching over every cozy burrow tonight.\n" +
+            "Feeling safe and sleepy, Cotton returned to his warm nest of soft clover andautumn leaves. He curled his fluffy paws under his chin, closed his eyes, and drifted into the sweetest bedtime dreams."
+
+    else -> null
+}
+
 private fun initialStories(): List<Story> {
     val allVoices = listOf("voice_dad", "voice_mom", "voice_grandma")
     return listOf(
         createInitialStory(
             id = "story_bunny",
             title = "خرگوش کوچولو و ستاره نقره‌ای",
-            text = "یکی بود، یکی نبود. در جنگلی سبز و آرام، خرگوش کوچولویی به اسم پنبه زندگی می‌کرد. هر شب وقتی ماه بالا می‌آمد، پنبه به ستاره‌ی نقره‌ای بالای درخت بلوط نگاه می‌کرد. او آرزوهای قشنگش را آهسته در گوش باد می‌گفت و آرام به خواب می‌رفت.",
+            text = builtInStoryDefaultText("story_bunny")!!,
             language = StoryLanguage.FA,
             durationMinutes = 15,
             enabledVoiceIds = allVoices,
@@ -651,7 +751,7 @@ private fun initialStories(): List<Story> {
         createInitialStory(
             id = "story_bear",
             title = "سفر خرس خواب‌آلود به ماه",
-            text = "خرس کوچولو خمیازه‌ای کشید و شال‌گردن پشمی‌اش را دور گردنش پیچید. امشب قرار بود روی یک ابر نرم بنشیند و تا خود ماه سفر کند. وقتی به ماه رسید، دید ستاره‌ها برایش لالایی می‌خوانند.",
+            text = builtInStoryDefaultText("story_bear")!!,
             language = StoryLanguage.FA,
             durationMinutes = 20,
             enabledVoiceIds = listOf("voice_mom", "voice_dad"),
@@ -661,7 +761,7 @@ private fun initialStories(): List<Story> {
         createInitialStory(
             id = "story_lullaby",
             title = "افسانه لالایی شبانه",
-            text = "وقتی چراغ‌های اتاق خاموش می‌شوند و نسیم خنک شب از کنار پرده رد می‌شود، جغد مهربان روی شاخه‌ی بید می‌نشیند. او آرام‌ترین لالایی جنگل را برای بچه‌ها می‌خواند تا خواب‌های شیرین ببینند.",
+            text = builtInStoryDefaultText("story_lullaby")!!,
             language = StoryLanguage.FA,
             durationMinutes = 12,
             enabledVoiceIds = allVoices,
@@ -671,7 +771,7 @@ private fun initialStories(): List<Story> {
         createInitialStory(
             id = "story_cotton_en",
             title = "Cotton and the Quiet Forest",
-            text = "Once upon a time, in a quiet green forest, there lived a little bunny named Cotton. Every evening when the lamp was dimmed, the forest grew still. The silver stars came out one by one to wish Cotton a peaceful good night.",
+            text = builtInStoryDefaultText("story_cotton_en")!!,
             language = StoryLanguage.EN,
             durationMinutes = 10,
             enabledVoiceIds = allVoices,

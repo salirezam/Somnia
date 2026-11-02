@@ -1,65 +1,136 @@
 package com.salirezam.somnia.audio
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.media.AudioFormat
+import android.media.AudioRecord
 import android.media.MediaPlayer
 import android.media.MediaRecorder
-import android.os.Build
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 class VoiceRecorderController(private val context: Context) {
-    private var recorder: MediaRecorder? = null
+    private var audioRecord: AudioRecord? = null
+    private var recordingThread: Thread? = null
+    @Volatile
+    private var isCapturingPcm: Boolean = false
+    private var pcmBuffer: ByteArrayOutputStream? = null
+
     private var previewPlayer: MediaPlayer? = null
     private var currentPreviewPath: String? = null
     private var onPreviewStateChanged: ((Boolean) -> Unit)? = null
     private var currentOutputFile: File? = null
     private var startTimeMs: Long = 0L
 
+    @SuppressLint("MissingPermission")
     fun startRecording(outputFile: File): Boolean {
         stopRecording()
         stopPreview()
         return try {
-            val mediaRecorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                MediaRecorder(context)
-            } else {
-                @Suppress("DEPRECATION")
-                MediaRecorder()
+            val sampleRate = 24000
+            val channelConfig = AudioFormat.CHANNEL_IN_MONO
+            val audioFormat = AudioFormat.ENCODING_PCM_16BIT
+            val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat)
+                .coerceAtLeast(4096)
+
+            val record = AudioRecord(
+                MediaRecorder.AudioSource.MIC,
+                sampleRate,
+                channelConfig,
+                audioFormat,
+                minBuf * 2
+            )
+            if (record.state != AudioRecord.STATE_INITIALIZED) {
+                record.release()
+                return false
             }
-            mediaRecorder.apply {
-                setAudioSource(MediaRecorder.AudioSource.MIC)
-                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setAudioSamplingRate(44100)
-                setAudioEncodingBitRate(128000)
-                setOutputFile(outputFile.absolutePath)
-                prepare()
-                start()
-            }
-            recorder = mediaRecorder
+
+            val stream = ByteArrayOutputStream()
+            pcmBuffer = stream
             currentOutputFile = outputFile
             startTimeMs = System.currentTimeMillis()
+            isCapturingPcm = true
+            audioRecord = record
+            record.startRecording()
+
+            recordingThread = Thread {
+                val buf = ByteArray(2048)
+                while (isCapturingPcm) {
+                    val read = record.read(buf, 0, buf.size)
+                    if (read > 0) {
+                        synchronized(stream) {
+                            stream.write(buf, 0, read)
+                        }
+                    }
+                }
+            }.apply { start() }
             true
         } catch (_: Exception) {
-            recorder = null
+            isCapturingPcm = false
+            audioRecord = null
             false
         }
     }
 
     fun stopRecording(): Pair<File, Int>? {
-        val activeRecorder = recorder ?: return null
+        val activeRecord = audioRecord ?: return null
+        isCapturingPcm = false
         val file = currentOutputFile
         val elapsedSec = ((System.currentTimeMillis() - startTimeMs) / 1000L).toInt().coerceAtLeast(1)
         return try {
-            activeRecorder.stop()
-            activeRecorder.release()
-            recorder = null
-            if (file != null && file.exists()) file to elapsedSec else null
+            recordingThread?.join(1000L)
+            recordingThread = null
+            activeRecord.stop()
+            activeRecord.release()
+            audioRecord = null
+
+            val pcmBytes = pcmBuffer?.let {
+                synchronized(it) { it.toByteArray() }
+            } ?: ByteArray(0)
+            pcmBuffer = null
+
+            if (file != null && pcmBytes.isNotEmpty()) {
+                writeWavFile(file, pcmBytes, sampleRate = 24000, channels = 1)
+                if (file.exists()) file to elapsedSec else null
+            } else {
+                null
+            }
         } catch (_: Exception) {
             try {
-                activeRecorder.release()
+                activeRecord.release()
             } catch (_: Exception) {
             }
-            recorder = null
+            audioRecord = null
             null
+        }
+    }
+
+    private fun writeWavFile(destFile: File, pcmData: ByteArray, sampleRate: Int, channels: Int) {
+        val byteRate = sampleRate * channels * 2
+        val totalDataLen = pcmData.size + 36
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt(totalDataLen)
+            put("WAVE".toByteArray(Charsets.US_ASCII))
+            put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(16)
+            putShort(1) // PCM
+            putShort(channels.toShort())
+            putInt(sampleRate)
+            putInt(byteRate)
+            putShort((channels * 2).toShort())
+            putShort(16)
+            put("data".toByteArray(Charsets.US_ASCII))
+            putInt(pcmData.size)
+        }.array()
+
+        FileOutputStream(destFile).use { out ->
+            out.write(header)
+            out.write(pcmData)
+            out.flush()
         }
     }
 

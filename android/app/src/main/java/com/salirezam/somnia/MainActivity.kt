@@ -11,6 +11,8 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.salirezam.somnia.audio.VoiceRecorderController
 import com.salirezam.somnia.data.SomniaStorage
 import com.salirezam.somnia.model.StoryLanguage
@@ -19,6 +21,7 @@ import com.salirezam.somnia.ui.SomniaViewModel
 import kotlinx.coroutines.delay
 import java.io.File
 import java.util.Locale
+import kotlin.math.abs
 
 class MainActivity : ComponentActivity() {
     private val viewModel: SomniaViewModel by viewModels()
@@ -28,7 +31,7 @@ class MainActivity : ComponentActivity() {
     private var mediaPlayer: MediaPlayer? = null
     private var activeMediaFilePath: String? = null
     private var tts: TextToSpeech? = null
-    private var ttsReady = false
+    private var ttsReady by mutableStateOf(false)
     private var lastSpokenKey: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -55,15 +58,36 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val state by viewModel.state.collectAsState()
+            val activeStory = state.activeStory
+            val localAudioPath = activeStory?.audioPathsByVoice?.get(state.activeVoiceId)
+                ?: activeStory?.audioPathForVoice(state.activeVoiceId)
 
-            LaunchedEffect(state.isPlaying, state.activeStoryId, state.activeVoiceId) {
+            LaunchedEffect(state.elapsedSeconds) {
+                val mp = mediaPlayer ?: return@LaunchedEffect
+                if (mp.isPlaying && mp.duration > 0) {
+                    val totalStoryVirtualSec = ((activeStory?.durationMinutes ?: 10) * 60).coerceAtLeast(60)
+                    val targetFraction = (state.elapsedSeconds.toFloat() / totalStoryVirtualSec.toFloat()).coerceIn(0f, 1f)
+                    val mpDurationSec = (mp.duration / 1000).coerceAtLeast(1)
+                    val currentPosSec = (mp.currentPosition / 1000).coerceAtLeast(0)
+                    // If user scrubbed seekbar, sync MediaPlayer position
+                    if (abs(state.elapsedSeconds - currentPosSec) > 3) {
+                        val targetMs = if (state.elapsedSeconds <= mpDurationSec) {
+                            state.elapsedSeconds * 1000
+                        } else {
+                            (targetFraction * mp.duration).toInt()
+                        }
+                        runCatching { mp.seekTo(targetMs.coerceIn(0, mp.duration)) }
+                    }
+                }
+            }
+
+            LaunchedEffect(state.isPlaying, state.activeStoryId, state.activeVoiceId, localAudioPath, ttsReady) {
                 val story = state.activeStory
                 if (!state.isPlaying || story == null) {
                     pauseMediaAndTts()
                     return@LaunchedEffect
                 }
 
-                val localAudioPath = story.audioPathForVoice(state.activeVoiceId)
                 if (localAudioPath != null && File(localAudioPath).exists()) {
                     tts?.stop()
                     lastSpokenKey = null
@@ -80,10 +104,12 @@ class MainActivity : ComponentActivity() {
                         val params = Bundle().apply {
                             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, state.playbackVolume)
                         }
-                        tts?.language = locale
-                        tts?.setSpeechRate(0.9f)
-                        tts?.speak(story.text, TextToSpeech.QUEUE_FLUSH, params, key)
-                        lastSpokenKey = key
+                        val langResult = tts?.setLanguage(locale) ?: TextToSpeech.LANG_NOT_SUPPORTED
+                        if (langResult != TextToSpeech.LANG_MISSING_DATA && langResult != TextToSpeech.LANG_NOT_SUPPORTED) {
+                            tts?.setSpeechRate(0.9f)
+                            tts?.speak(story.text, TextToSpeech.QUEUE_FLUSH, params, key)
+                            lastSpokenKey = key
+                        }
                     }
                 }
 
@@ -95,8 +121,10 @@ class MainActivity : ComponentActivity() {
                         mp.setVolume(vol, vol)
                         val posSec = (mp.currentPosition / 1000).coerceAtLeast(0)
                         val durSec = (mp.duration / 1000).coerceAtLeast(1)
-                        viewModel.tickPlaybackSecond(posSec, durSec)
-                    } else {
+                        val storyVirtualSec = ((viewModel.state.value.activeStory?.durationMinutes ?: 10) * 60).coerceAtLeast(60)
+                        val scaledSec = ((posSec.toFloat() / durSec.toFloat()) * storyVirtualSec).toInt()
+                        viewModel.tickPlaybackSecond(scaledSec, storyVirtualSec)
+                    } else if (tts?.isSpeaking == true) {
                         viewModel.tickPlaybackSecond()
                     }
                 }

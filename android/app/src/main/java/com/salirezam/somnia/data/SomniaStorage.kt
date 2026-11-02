@@ -14,6 +14,7 @@ import com.salirezam.somnia.model.VoiceMood
 import com.salirezam.somnia.model.VoiceProfile
 import com.salirezam.somnia.model.buildStoryScenes
 import com.salirezam.somnia.ui.SomniaUiState
+import com.salirezam.somnia.ui.builtInStoryDefaultText
 import com.salirezam.somnia.ui.theme.ThemeMode
 import org.json.JSONArray
 import org.json.JSONObject
@@ -25,12 +26,18 @@ class SomniaStorage(private val context: Context) {
     val audioDir = File(context.filesDir, "audio").apply { mkdirs() }
     val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
 
-    fun newVoiceFile(voiceId: String, ext: String = "m4a"): File =
+    fun newVoiceFile(voiceId: String, ext: String = "wav"): File =
         File(voicesDir, "${voiceId}.$ext")
 
     fun copyImportedVoiceUri(uri: Uri, voiceId: String): Pair<File, Int>? {
         return try {
-            val dest = newVoiceFile(voiceId, "m4a")
+            val mime = context.contentResolver.getType(uri).orEmpty()
+            val ext = when {
+                mime.contains("wav", ignoreCase = true) -> "wav"
+                mime.contains("mpeg", ignoreCase = true) || mime.contains("mp3", ignoreCase = true) -> "mp3"
+                else -> "m4a"
+            }
+            val dest = newVoiceFile(voiceId, ext)
             context.contentResolver.openInputStream(uri)?.use { input ->
                 dest.outputStream().use { output -> input.copyTo(output) }
             } ?: return null
@@ -208,11 +215,15 @@ class SomniaStorage(private val context: Context) {
             val lang = runCatching { StoryLanguage.valueOf(obj.optString("language")) }
                 .getOrDefault(StoryLanguage.FA)
             val localImage = obj.optString("localImagePath", "").ifEmpty { null }
+            val storyId = obj.getString("id")
             val title = obj.getString("title")
-            val text = obj.getString("text")
+            val rawText = obj.getString("text")
+            val upgradedBuiltIn = builtInStoryDefaultText(storyId)
+            val wasUpgraded = upgradedBuiltIn != null && rawText.length < 350
+            val text = if (wasUpgraded && upgradedBuiltIn != null) upgradedBuiltIn else rawText
 
             val scenesArr = obj.optJSONArray("scenes")
-            val parsedScenes = if (scenesArr != null && scenesArr.length() > 0) {
+            val parsedScenes = if (!wasUpgraded && scenesArr != null && scenesArr.length() > 0) {
                 (0 until scenesArr.length()).mapNotNull { sIdx ->
                     val sObj = scenesArr.optJSONObject(sIdx) ?: return@mapNotNull null
                     val sMotif = runCatching { IllustrationMotif.valueOf(sObj.optString("motif")) }
@@ -230,7 +241,7 @@ class SomniaStorage(private val context: Context) {
             }
 
             Story(
-                id = obj.getString("id"),
+                id = storyId,
                 title = title,
                 text = text,
                 language = lang,
