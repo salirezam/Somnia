@@ -1,7 +1,9 @@
 package com.salirezam.somnia
 
+import android.media.MediaPlayer
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -9,59 +11,156 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import com.salirezam.somnia.audio.VoiceRecorderController
+import com.salirezam.somnia.data.SomniaStorage
 import com.salirezam.somnia.model.StoryLanguage
 import com.salirezam.somnia.ui.SomniaApp
 import com.salirezam.somnia.ui.SomniaViewModel
 import kotlinx.coroutines.delay
+import java.io.File
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private val viewModel: SomniaViewModel by viewModels()
+    private lateinit var storage: SomniaStorage
+    private lateinit var voiceRecorder: VoiceRecorderController
+
+    private var mediaPlayer: MediaPlayer? = null
+    private var activeMediaFilePath: String? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
-    private var lastSpokenStoryId: String? = null
+    private var lastSpokenKey: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        // shortcut: built-in Android TTS stand-in for Phase 1, replaced by saved OmniVoice audio in Phase 2/3
+        storage = SomniaStorage(this)
+        voiceRecorder = VoiceRecorderController(this)
+        viewModel.attachStorage(storage)
+
         tts = TextToSpeech(this) { status ->
             ttsReady = (status == TextToSpeech.SUCCESS)
+            if (ttsReady) {
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+                    override fun onDone(utteranceId: String?) {
+                        runOnUiThread { viewModel.onStoryPlaybackFinished() }
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {}
+                })
+            }
         }
 
         setContent {
             val state by viewModel.state.collectAsState()
 
-            LaunchedEffect(state.isPlaying, state.activeStoryId) {
+            LaunchedEffect(state.isPlaying, state.activeStoryId, state.activeVoiceId) {
                 val story = state.activeStory
-                if (state.isPlaying && story != null) {
-                    if (ttsReady && lastSpokenStoryId != story.id) {
+                if (!state.isPlaying || story == null) {
+                    pauseMediaAndTts()
+                    return@LaunchedEffect
+                }
+
+                val localAudioPath = story.audioPathForVoice(state.activeVoiceId)
+                if (localAudioPath != null && File(localAudioPath).exists()) {
+                    tts?.stop()
+                    lastSpokenKey = null
+                    playOrResumeLocalFile(localAudioPath)
+                } else {
+                    releaseMediaPlayer()
+                    val key = "${story.id}:${state.activeVoiceId}"
+                    if (ttsReady && lastSpokenKey != key) {
                         val locale = if (story.language == StoryLanguage.FA) {
                             Locale.forLanguageTag("fa-IR")
                         } else {
                             Locale.US
                         }
+                        val params = Bundle().apply {
+                            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, state.playbackVolume)
+                        }
                         tts?.language = locale
                         tts?.setSpeechRate(0.9f)
-                        tts?.speak(story.text, TextToSpeech.QUEUE_FLUSH, null, story.id)
-                        lastSpokenStoryId = story.id
+                        tts?.speak(story.text, TextToSpeech.QUEUE_FLUSH, params, key)
+                        lastSpokenKey = key
                     }
-                    while (state.isPlaying) {
-                        delay(1000L)
-                        viewModel.seekBySeconds(1)
+                }
+
+                while (state.isPlaying) {
+                    delay(1000L)
+                    val mp = mediaPlayer
+                    val vol = viewModel.state.value.playbackVolume
+                    if (mp != null && mp.isPlaying) {
+                        mp.setVolume(vol, vol)
+                        val posSec = (mp.currentPosition / 1000).coerceAtLeast(0)
+                        val durSec = (mp.duration / 1000).coerceAtLeast(1)
+                        viewModel.tickPlaybackSecond(posSec, durSec)
+                    } else {
+                        viewModel.tickPlaybackSecond()
                     }
-                } else {
-                    tts?.stop()
-                    lastSpokenStoryId = null
                 }
             }
 
-            SomniaApp(viewModel = viewModel)
+            SomniaApp(
+                viewModel = viewModel,
+                storage = storage,
+                voiceRecorder = voiceRecorder
+            )
         }
     }
 
+    private fun playOrResumeLocalFile(filePath: String) {
+        try {
+            if (activeMediaFilePath == filePath && mediaPlayer != null) {
+                if (mediaPlayer?.isPlaying == false) {
+                    mediaPlayer?.start()
+                }
+                return
+            }
+            releaseMediaPlayer()
+            mediaPlayer = MediaPlayer().apply {
+                setDataSource(filePath)
+                setOnCompletionListener {
+                    activeMediaFilePath = null
+                    viewModel.onStoryPlaybackFinished()
+                }
+                prepare()
+                start()
+            }
+            activeMediaFilePath = filePath
+        } catch (_: Exception) {
+            releaseMediaPlayer()
+        }
+    }
+
+    private fun pauseMediaAndTts() {
+        try {
+            if (mediaPlayer?.isPlaying == true) {
+                mediaPlayer?.pause()
+            }
+        } catch (_: Exception) {
+        }
+        tts?.stop()
+        lastSpokenKey = null
+    }
+
+    private fun releaseMediaPlayer() {
+        try {
+            mediaPlayer?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            mediaPlayer?.release()
+        } catch (_: Exception) {
+        }
+        mediaPlayer = null
+        activeMediaFilePath = null
+    }
+
     override fun onDestroy() {
+        voiceRecorder.release()
+        releaseMediaPlayer()
         tts?.stop()
         tts?.shutdown()
         super.onDestroy()

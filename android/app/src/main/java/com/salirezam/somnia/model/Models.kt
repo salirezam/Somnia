@@ -23,7 +23,8 @@ data class VoiceProfile(
     val nameFa: String,
     val nameEn: String,
     val sampleSeconds: Int,
-    val isReady: Boolean
+    val isReady: Boolean,
+    val sampleFilePath: String? = null
 ) {
     fun displayName(lang: StoryLanguage): String =
         if (lang == StoryLanguage.FA) nameFa else nameEn
@@ -37,10 +38,14 @@ data class Story(
     val durationMinutes: Int,
     val enabledVoiceIds: List<String>,
     val isAudioReady: Boolean,
-    val illustration: StoryIllustration
+    val illustration: StoryIllustration,
+    val audioPathsByVoice: Map<String, String> = emptyMap()
 ) {
     val defaultVoiceId: String
         get() = enabledVoiceIds.firstOrNull() ?: "voice_dad"
+
+    fun audioPathForVoice(voiceId: String): String? =
+        audioPathsByVoice[voiceId] ?: audioPathsByVoice.values.firstOrNull()
 }
 
 data class PlaylistEntry(

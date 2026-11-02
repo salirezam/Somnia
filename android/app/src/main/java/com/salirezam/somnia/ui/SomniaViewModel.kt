@@ -1,6 +1,7 @@
 package com.salirezam.somnia.ui
 
 import androidx.lifecycle.ViewModel
+import com.salirezam.somnia.data.SomniaStorage
 import com.salirezam.somnia.model.IllustrationMotif
 import com.salirezam.somnia.model.Playlist
 import com.salirezam.somnia.model.PlaylistEntry
@@ -30,15 +31,25 @@ data class SomniaUiState(
     val playlists: List<Playlist> = initialPlaylists(),
     val activeStoryId: String = "story_bunny",
     val activeVoiceId: String = "voice_dad",
+    val activePlaylistId: String? = null,
+    val activePlaylistIndex: Int = 0,
     val isPlaying: Boolean = false,
-    val elapsedSeconds: Int = 255,
+    val elapsedSeconds: Int = 0,
     val sleepTimerMinutes: Int? = 20,
+    val sleepTimerRemainingSeconds: Int? = 20 * 60,
     val isPlayerSheetOpen: Boolean = false,
     val isAddStoryOpen: Boolean = false,
-    val isRecordVoiceOpen: Boolean = false
+    val isRecordVoiceOpen: Boolean = false,
+    val isNewPlaylistOpen: Boolean = false
 ) {
     val activeStory: Story?
         get() = stories.find { it.id == activeStoryId } ?: stories.firstOrNull()
+
+    val playbackVolume: Float
+        get() {
+            val rem = sleepTimerRemainingSeconds ?: return 1f
+            return if (rem in 1..10) rem / 10f else 1f
+        }
 
     fun voiceById(id: String): VoiceProfile =
         voices.find { it.id == id } ?: voices.first()
@@ -47,20 +58,38 @@ data class SomniaUiState(
 class SomniaViewModel : ViewModel() {
     private val _state = MutableStateFlow(SomniaUiState())
     val state: StateFlow<SomniaUiState> = _state.asStateFlow()
+    private var storage: SomniaStorage? = null
+
+    fun attachStorage(somniaStorage: SomniaStorage) {
+        if (storage != null) return
+        storage = somniaStorage
+        val loaded = somniaStorage.loadOrNull()
+        if (loaded != null) {
+            _state.value = loaded
+        }
+    }
+
+    private fun updateAndPersist(transform: (SomniaUiState) -> SomniaUiState) {
+        _state.update { current ->
+            val updated = transform(current)
+            storage?.save(updated)
+            updated
+        }
+    }
 
     fun selectTab(tab: SomniaTab) {
         _state.update { it.copy(currentTab = tab) }
     }
 
     fun toggleLanguage() {
-        _state.update { current ->
+        updateAndPersist { current ->
             val next = if (current.uiLanguage == StoryLanguage.FA) StoryLanguage.EN else StoryLanguage.FA
             current.copy(uiLanguage = next)
         }
     }
 
     fun cycleThemeMode() {
-        _state.update { current ->
+        updateAndPersist { current ->
             val next = when (current.themeMode) {
                 ThemeMode.SYSTEM -> ThemeMode.DARK
                 ThemeMode.DARK -> ThemeMode.LIGHT
@@ -70,12 +99,20 @@ class SomniaViewModel : ViewModel() {
         }
     }
 
-    fun playStory(story: Story, voiceId: String = story.defaultVoiceId, openSheet: Boolean = true) {
+    fun playStory(
+        story: Story,
+        voiceId: String = story.defaultVoiceId,
+        openSheet: Boolean = true,
+        playlistId: String? = null,
+        playlistIndex: Int = 0
+    ) {
         val isSameStory = _state.value.activeStoryId == story.id && _state.value.activeVoiceId == voiceId
-        _state.update { current ->
+        updateAndPersist { current ->
             current.copy(
                 activeStoryId = story.id,
                 activeVoiceId = voiceId,
+                activePlaylistId = playlistId,
+                activePlaylistIndex = playlistIndex,
                 isPlaying = true,
                 elapsedSeconds = if (isSameStory) current.elapsedSeconds else 0,
                 isPlayerSheetOpen = openSheet
@@ -83,8 +120,76 @@ class SomniaViewModel : ViewModel() {
         }
     }
 
+    fun playPlaylist(playlist: Playlist, startIndex: Int = 0) {
+        val entry = playlist.entries.getOrNull(startIndex) ?: return
+        val story = _state.value.stories.find { it.id == entry.storyId } ?: return
+        playStory(
+            story = story,
+            voiceId = entry.voiceId,
+            openSheet = true,
+            playlistId = playlist.id,
+            playlistIndex = startIndex
+        )
+    }
+
+    fun onStoryPlaybackFinished() {
+        val current = _state.value
+        val plId = current.activePlaylistId
+        if (plId != null) {
+            val playlist = current.playlists.find { it.id == plId }
+            val nextIndex = current.activePlaylistIndex + 1
+            val nextEntry = playlist?.entries?.getOrNull(nextIndex)
+            val nextStory = current.stories.find { it.id == nextEntry?.storyId }
+            if (nextEntry != null && nextStory != null) {
+                playStory(
+                    story = nextStory,
+                    voiceId = nextEntry.voiceId,
+                    openSheet = current.isPlayerSheetOpen,
+                    playlistId = plId,
+                    playlistIndex = nextIndex
+                )
+                return
+            }
+        }
+        _state.update { it.copy(isPlaying = false, elapsedSeconds = 0) }
+    }
+
     fun togglePlayPause() {
-        _state.update { it.copy(isPlaying = !it.isPlaying) }
+        _state.update { current ->
+            val nextPlaying = !current.isPlaying
+            val resetTimer = if (nextPlaying && current.sleepTimerMinutes != null &&
+                (current.sleepTimerRemainingSeconds == null || current.sleepTimerRemainingSeconds <= 0)
+            ) {
+                current.sleepTimerMinutes * 60
+            } else {
+                current.sleepTimerRemainingSeconds
+            }
+            current.copy(isPlaying = nextPlaying, sleepTimerRemainingSeconds = resetTimer)
+        }
+    }
+
+    fun tickPlaybackSecond(currentPositionSec: Int? = null, totalDurationSec: Int? = null) {
+        _state.update { current ->
+            if (!current.isPlaying) return@update current
+            val storyDurationSec = totalDurationSec ?: ((current.activeStory?.durationMinutes ?: 10) * 60)
+            val nextElapsed = currentPositionSec ?: (current.elapsedSeconds + 1).coerceAtMost(storyDurationSec)
+
+            val rem = current.sleepTimerRemainingSeconds
+            if (rem != null) {
+                if (rem <= 1) {
+                    return@update current.copy(
+                        isPlaying = false,
+                        elapsedSeconds = nextElapsed,
+                        sleepTimerRemainingSeconds = 0
+                    )
+                }
+                return@update current.copy(
+                    elapsedSeconds = nextElapsed,
+                    sleepTimerRemainingSeconds = rem - 1
+                )
+            }
+            current.copy(elapsedSeconds = nextElapsed)
+        }
     }
 
     fun seekBySeconds(deltaSeconds: Int) {
@@ -108,20 +213,23 @@ class SomniaViewModel : ViewModel() {
         _state.update { current ->
             val index = options.indexOf(current.sleepTimerMinutes)
             val next = options[(index + 1) % options.size]
-            current.copy(sleepTimerMinutes = next)
+            current.copy(
+                sleepTimerMinutes = next,
+                sleepTimerRemainingSeconds = next?.times(60)
+            )
         }
     }
 
     fun selectActiveVoice(voiceId: String) {
-        _state.update { current ->
+        updateAndPersist { current ->
             if (current.voices.none { it.id == voiceId }) current
             else current.copy(activeVoiceId = voiceId)
         }
     }
 
     fun setPlaylistEntryVoice(playlistId: String, entryIndex: Int, voiceId: String) {
-        _state.update { current ->
-            if (current.voices.none { it.id == voiceId }) return@update current
+        updateAndPersist { current ->
+            if (current.voices.none { it.id == voiceId }) return@updateAndPersist current
             val updatedPlaylists = current.playlists.map { pl ->
                 if (pl.id != playlistId) return@map pl
                 val updatedEntries = pl.entries.mapIndexed { idx, entry ->
@@ -143,6 +251,10 @@ class SomniaViewModel : ViewModel() {
 
     fun openRecordVoice(open: Boolean) {
         _state.update { it.copy(isRecordVoiceOpen = open) }
+    }
+
+    fun openNewPlaylist(open: Boolean) {
+        _state.update { it.copy(isNewPlaylistOpen = open) }
     }
 
     fun addStory(
@@ -174,7 +286,7 @@ class SomniaViewModel : ViewModel() {
                 motif = motif
             )
         )
-        _state.update { current ->
+        updateAndPersist { current ->
             current.copy(
                 stories = listOf(newStory) + current.stories,
                 isAddStoryOpen = false
@@ -182,7 +294,12 @@ class SomniaViewModel : ViewModel() {
         }
     }
 
-    fun addVoiceProfile(nameFa: String, nameEn: String) {
+    fun addVoiceProfile(
+        nameFa: String,
+        nameEn: String,
+        sampleFilePath: String? = null,
+        sampleSeconds: Int = 10
+    ) {
         val cleanFa = nameFa.trim().ifEmpty { nameEn.trim() }
         val cleanEn = nameEn.trim().ifEmpty { cleanFa }
         if (cleanFa.isEmpty()) return
@@ -190,13 +307,38 @@ class SomniaViewModel : ViewModel() {
             id = "voice_${System.currentTimeMillis()}",
             nameFa = cleanFa,
             nameEn = cleanEn,
-            sampleSeconds = 10,
-            isReady = true
+            sampleSeconds = sampleSeconds.coerceAtLeast(1),
+            isReady = true,
+            sampleFilePath = sampleFilePath
         )
-        _state.update { current ->
+        updateAndPersist { current ->
             current.copy(
                 voices = current.voices + newVoice,
                 isRecordVoiceOpen = false
+            )
+        }
+    }
+
+    fun addPlaylist(title: String, storyIds: List<String>, defaultVoiceId: String) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty() || storyIds.isEmpty()) return
+        val storiesById = _state.value.stories.associateBy { it.id }
+        val entries = storyIds.mapNotNull { id ->
+            val st = storiesById[id] ?: return@mapNotNull null
+            val vId = if (defaultVoiceId in st.enabledVoiceIds) defaultVoiceId else st.defaultVoiceId
+            PlaylistEntry(storyId = id, voiceId = vId)
+        }
+        if (entries.isEmpty()) return
+        val newPlaylist = Playlist(
+            id = "playlist_${System.currentTimeMillis()}",
+            titleFa = cleanTitle,
+            titleEn = cleanTitle,
+            entries = entries
+        )
+        updateAndPersist { current ->
+            current.copy(
+                playlists = listOf(newPlaylist) + current.playlists,
+                isNewPlaylistOpen = false
             )
         }
     }

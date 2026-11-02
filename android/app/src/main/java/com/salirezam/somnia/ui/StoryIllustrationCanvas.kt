@@ -1,11 +1,15 @@
 package com.salirezam.somnia.ui
 
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -14,17 +18,45 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.salirezam.somnia.model.IllustrationMotif
+import java.io.File
 
 @Composable
 fun StoryIllustrationArtwork(
     motif: IllustrationMotif,
     size: Dp,
     cornerRadius: Dp = 24.dp,
+    localImagePath: String? = null,
     modifier: Modifier = Modifier
 ) {
+    val bitmap = remember(localImagePath) {
+        if (localImagePath != null && File(localImagePath).exists()) {
+            BitmapFactory.decodeFile(localImagePath)?.asImageBitmap()
+        } else {
+            null
+        }
+    }
+
+    if (bitmap != null) {
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(RoundedCornerShape(cornerRadius))
+        ) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        return
+    }
+
     val skyTop = when (motif) {
         IllustrationMotif.SLEEPING_FOX -> Color(0xFF232838)
         IllustrationMotif.MOON_BEAR -> Color(0xFF1F2736)

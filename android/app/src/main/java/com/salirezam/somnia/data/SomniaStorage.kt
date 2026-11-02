@@ -1,0 +1,241 @@
+package com.salirezam.somnia.data
+
+import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import com.salirezam.somnia.model.IllustrationMotif
+import com.salirezam.somnia.model.Playlist
+import com.salirezam.somnia.model.PlaylistEntry
+import com.salirezam.somnia.model.Story
+import com.salirezam.somnia.model.StoryIllustration
+import com.salirezam.somnia.model.StoryLanguage
+import com.salirezam.somnia.model.VoiceProfile
+import com.salirezam.somnia.ui.SomniaUiState
+import com.salirezam.somnia.ui.theme.ThemeMode
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+class SomniaStorage(private val context: Context) {
+    private val stateFile = File(context.filesDir, "somnia_state.json")
+    val voicesDir = File(context.filesDir, "voices").apply { mkdirs() }
+    val audioDir = File(context.filesDir, "audio").apply { mkdirs() }
+    val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
+
+    fun newVoiceFile(voiceId: String, ext: String = "m4a"): File =
+        File(voicesDir, "${voiceId}.$ext")
+
+    fun copyImportedVoiceUri(uri: Uri, voiceId: String): Pair<File, Int>? {
+        return try {
+            val dest = newVoiceFile(voiceId, "m4a")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                dest.outputStream().use { output -> input.copyTo(output) }
+            } ?: return null
+            val durationSec = readAudioDurationSeconds(dest.absolutePath)
+            dest to durationSec
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun readAudioDurationSeconds(path: String): Int {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(path)
+            val ms = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 10000L
+            ((ms + 500L) / 1000L).toInt().coerceAtLeast(1)
+        } catch (_: Exception) {
+            10
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun loadOrNull(): SomniaUiState? {
+        if (!stateFile.exists()) return null
+        return try {
+            val root = JSONObject(stateFile.readText(Charsets.UTF_8))
+            val uiLang = runCatching { StoryLanguage.valueOf(root.optString("uiLanguage", "FA")) }
+                .getOrDefault(StoryLanguage.FA)
+            val themeMode = runCatching { ThemeMode.valueOf(root.optString("themeMode", "DARK")) }
+                .getOrDefault(ThemeMode.DARK)
+
+            val voices = parseVoices(root.optJSONArray("voices"))
+            val stories = parseStories(root.optJSONArray("stories"))
+            val playlists = parsePlaylists(root.optJSONArray("playlists"))
+
+            val defaultState = SomniaUiState()
+            defaultState.copy(
+                uiLanguage = uiLang,
+                themeMode = themeMode,
+                voices = voices.ifEmpty { defaultState.voices },
+                stories = stories.ifEmpty { defaultState.stories },
+                playlists = playlists.ifEmpty { defaultState.playlists },
+                activeStoryId = root.optString("activeStoryId", defaultState.activeStoryId),
+                activeVoiceId = root.optString("activeVoiceId", defaultState.activeVoiceId)
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun save(state: SomniaUiState) {
+        try {
+            val root = JSONObject().apply {
+                put("uiLanguage", state.uiLanguage.name)
+                put("themeMode", state.themeMode.name)
+                put("activeStoryId", state.activeStoryId)
+                put("activeVoiceId", state.activeVoiceId)
+                put("voices", encodeVoices(state.voices))
+                put("stories", encodeStories(state.stories))
+                put("playlists", encodePlaylists(state.playlists))
+            }
+            val tmpFile = File(context.filesDir, "somnia_state.json.tmp")
+            tmpFile.writeText(root.toString(), Charsets.UTF_8)
+            tmpFile.copyTo(stateFile, overwrite = true)
+            tmpFile.delete()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun encodeVoices(voices: List<VoiceProfile>): JSONArray = JSONArray().apply {
+        voices.forEach { v ->
+            put(JSONObject().apply {
+                put("id", v.id)
+                put("nameFa", v.nameFa)
+                put("nameEn", v.nameEn)
+                put("sampleSeconds", v.sampleSeconds)
+                put("isReady", v.isReady)
+                if (v.sampleFilePath != null) put("sampleFilePath", v.sampleFilePath)
+            })
+        }
+    }
+
+    private fun parseVoices(arr: JSONArray?): List<VoiceProfile> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { idx ->
+            val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
+            val path = obj.optString("sampleFilePath", "").ifEmpty { null }
+            VoiceProfile(
+                id = obj.getString("id"),
+                nameFa = obj.getString("nameFa"),
+                nameEn = obj.getString("nameEn"),
+                sampleSeconds = obj.optInt("sampleSeconds", 10),
+                isReady = obj.optBoolean("isReady", true),
+                sampleFilePath = path
+            )
+        }
+    }
+
+    private fun encodeStories(stories: List<Story>): JSONArray = JSONArray().apply {
+        stories.forEach { s ->
+            put(JSONObject().apply {
+                put("id", s.id)
+                put("title", s.title)
+                put("text", s.text)
+                put("language", s.language.name)
+                put("durationMinutes", s.durationMinutes)
+                put("enabledVoiceIds", JSONArray(s.enabledVoiceIds))
+                put("isAudioReady", s.isAudioReady)
+                put("prompt", s.illustration.prompt)
+                put("motif", s.illustration.motif.name)
+                if (s.illustration.localImagePath != null) {
+                    put("localImagePath", s.illustration.localImagePath)
+                }
+                val audioMapObj = JSONObject()
+                s.audioPathsByVoice.forEach { (k, v) -> audioMapObj.put(k, v) }
+                put("audioPathsByVoice", audioMapObj)
+            })
+        }
+    }
+
+    private fun parseStories(arr: JSONArray?): List<Story> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { idx ->
+            val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
+            val voicesArr = obj.optJSONArray("enabledVoiceIds")
+            val enabledVoices = if (voicesArr != null) {
+                (0 until voicesArr.length()).mapNotNull { voicesArr.optString(it).ifEmpty { null } }
+            } else {
+                listOf("voice_dad")
+            }
+            val audioObj = obj.optJSONObject("audioPathsByVoice")
+            val audioMap = mutableMapOf<String, String>()
+            if (audioObj != null) {
+                val keys = audioObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = audioObj.optString(k, "")
+                    if (v.isNotEmpty()) audioMap[k] = v
+                }
+            }
+            val motif = runCatching { IllustrationMotif.valueOf(obj.optString("motif")) }
+                .getOrDefault(IllustrationMotif.SLEEPING_FOX)
+            val lang = runCatching { StoryLanguage.valueOf(obj.optString("language")) }
+                .getOrDefault(StoryLanguage.FA)
+            val localImage = obj.optString("localImagePath", "").ifEmpty { null }
+
+            Story(
+                id = obj.getString("id"),
+                title = obj.getString("title"),
+                text = obj.getString("text"),
+                language = lang,
+                durationMinutes = obj.optInt("durationMinutes", 10),
+                enabledVoiceIds = enabledVoices,
+                isAudioReady = obj.optBoolean("isAudioReady", audioMap.isNotEmpty()),
+                illustration = StoryIllustration(
+                    prompt = obj.optString("prompt", ""),
+                    motif = motif,
+                    localImagePath = localImage
+                ),
+                audioPathsByVoice = audioMap
+            )
+        }
+    }
+
+    private fun encodePlaylists(playlists: List<Playlist>): JSONArray = JSONArray().apply {
+        playlists.forEach { pl ->
+            put(JSONObject().apply {
+                put("id", pl.id)
+                put("titleFa", pl.titleFa)
+                put("titleEn", pl.titleEn)
+                put("entries", JSONArray().apply {
+                    pl.entries.forEach { e ->
+                        put(JSONObject().apply {
+                            put("storyId", e.storyId)
+                            put("voiceId", e.voiceId)
+                        })
+                    }
+                })
+            })
+        }
+    }
+
+    private fun parsePlaylists(arr: JSONArray?): List<Playlist> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { idx ->
+            val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
+            val entriesArr = obj.optJSONArray("entries")
+            val entries = if (entriesArr != null) {
+                (0 until entriesArr.length()).mapNotNull { i ->
+                    val eObj = entriesArr.optJSONObject(i) ?: return@mapNotNull null
+                    PlaylistEntry(
+                        storyId = eObj.getString("storyId"),
+                        voiceId = eObj.getString("voiceId")
+                    )
+                }
+            } else {
+                emptyList()
+            }
+            Playlist(
+                id = obj.getString("id"),
+                titleFa = obj.getString("titleFa"),
+                titleEn = obj.getString("titleEn"),
+                entries = entries
+            )
+        }
+    }
+}

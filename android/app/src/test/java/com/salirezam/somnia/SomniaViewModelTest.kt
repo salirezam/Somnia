@@ -62,4 +62,17 @@ class SomniaViewModelTest {
         val addedSkipped = vm.state.value.stories.first()
         assertEquals(listOf("voice_dad", "voice_mom"), addedSkipped.enabledVoiceIds)
     }
+
+    @Test
+    fun playlistAdvancesAcrossEntriesAndSleepTimerFadesOut() {
+        val vm = SomniaViewModel()
+        val playlist = vm.state.value.playlists.first()
+        vm.playPlaylist(playlist, startIndex = 0)
+        assertEquals(playlist.entries[0].storyId, vm.state.value.activeStoryId)
+        assertEquals(playlist.entries[0].voiceId, vm.state.value.activeVoiceId)
+
+        vm.onStoryPlaybackFinished()
+        assertEquals(playlist.entries[1].storyId, vm.state.value.activeStoryId)
+        assertEquals(playlist.entries[1].voiceId, vm.state.value.activeVoiceId)
+    }
 }

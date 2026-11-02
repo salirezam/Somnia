@@ -1,5 +1,8 @@
 package com.salirezam.somnia.ui
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,8 +50,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -60,6 +66,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.salirezam.somnia.audio.VoiceRecorderController
+import com.salirezam.somnia.data.SomniaStorage
 import com.salirezam.somnia.model.Playlist
 import com.salirezam.somnia.model.Story
 import com.salirezam.somnia.model.StoryLanguage
@@ -69,10 +77,15 @@ import com.salirezam.somnia.model.toLocalizedDigits
 import com.salirezam.somnia.ui.theme.LocalSomniaColors
 import com.salirezam.somnia.ui.theme.SomniaTheme
 import com.salirezam.somnia.ui.theme.ThemeMode
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SomniaApp(viewModel: SomniaViewModel) {
+fun SomniaApp(
+    viewModel: SomniaViewModel,
+    storage: SomniaStorage? = null,
+    voiceRecorder: VoiceRecorderController? = null
+) {
     val state by viewModel.state.collectAsState()
     val isRtl = state.uiLanguage == StoryLanguage.FA
 
@@ -136,13 +149,16 @@ fun SomniaApp(viewModel: SomniaViewModel) {
                         voices = state.voices,
                         uiLanguage = state.uiLanguage,
                         resolveVoiceName = { id -> state.voiceById(id).displayName(state.uiLanguage) },
-                        onPlayEntry = { story, voiceId -> viewModel.playStory(story, voiceId) },
-                        onSelectEntryVoice = viewModel::setPlaylistEntryVoice
+                        onPlayPlaylist = { pl -> viewModel.playPlaylist(pl, 0) },
+                        onPlayEntry = { pl, idx -> viewModel.playPlaylist(pl, idx) },
+                        onSelectEntryVoice = viewModel::setPlaylistEntryVoice,
+                        onNewPlaylistClick = { viewModel.openNewPlaylist(true) }
                     )
 
                     SomniaTab.VOICES -> VoicesScreen(
                         voices = state.voices,
                         uiLanguage = state.uiLanguage,
+                        onPlaySample = { path -> voiceRecorder?.playPreview(path) },
                         onRecordNewVoice = { viewModel.openRecordVoice(true) }
                     )
                 }
@@ -200,8 +216,27 @@ fun SomniaApp(viewModel: SomniaViewModel) {
             ) {
                 RecordVoiceSheet(
                     uiLanguage = state.uiLanguage,
+                    storage = storage,
+                    voiceRecorder = voiceRecorder,
                     onDismiss = { viewModel.openRecordVoice(false) },
                     onSaveVoice = viewModel::addVoiceProfile
+                )
+            }
+        }
+
+        if (state.isNewPlaylistOpen) {
+            ModalBottomSheet(
+                onDismissRequest = { viewModel.openNewPlaylist(false) },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = colors.surface,
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+            ) {
+                NewPlaylistSheet(
+                    uiLanguage = state.uiLanguage,
+                    stories = state.stories,
+                    defaultVoiceId = state.voices.firstOrNull()?.id ?: "voice_dad",
+                    onDismiss = { viewModel.openNewPlaylist(false) },
+                    onSave = viewModel::addPlaylist
                 )
             }
         }
@@ -342,59 +377,80 @@ private fun PlaylistsScreen(
     voices: List<VoiceProfile>,
     uiLanguage: StoryLanguage,
     resolveVoiceName: (String) -> String,
-    onPlayEntry: (Story, String) -> Unit,
-    onSelectEntryVoice: (String, Int, String) -> Unit
+    onPlayPlaylist: (Playlist) -> Unit,
+    onPlayEntry: (Playlist, Int) -> Unit,
+    onSelectEntryVoice: (String, Int, String) -> Unit,
+    onNewPlaylistClick: () -> Unit
 ) {
     val colors = LocalSomniaColors.current
     val isFa = uiLanguage == StoryLanguage.FA
     var pickerTarget by remember { mutableStateOf<Triple<String, Int, String>?>(null) }
 
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
-        items(playlists, key = { it.id }) { playlist ->
-            Column(modifier = Modifier.padding(vertical = 12.dp)) {
-                Text(
-                    text = playlist.displayTitle(uiLanguage),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.textPrimary
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                HorizontalDivider(color = colors.divider, thickness = 1.dp)
-
-                playlist.entries.forEachIndexed { index, entry ->
-                    val story = storiesById[entry.storyId] ?: return@forEachIndexed
-                    val voiceName = resolveVoiceName(entry.voiceId)
+    Column(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(modifier = Modifier.weight(1f)) {
+            items(playlists, key = { it.id }) { playlist ->
+                Column(modifier = Modifier.padding(vertical = 12.dp)) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onPlayEntry(story, entry.voiceId) }
-                            .padding(vertical = 14.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = story.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.textPrimary
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            val mins = story.durationMinutes.toLocalizedDigits(uiLanguage)
-                            Text(
-                                text = if (isFa) "$mins دقیقه" else "$mins min",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.textSecondary
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = playlist.displayTitle(uiLanguage),
+                            style = MaterialTheme.typography.titleLarge,
+                            color = colors.textPrimary
+                        )
                         QuietPillButton(
-                            text = voiceName,
-                            onClick = { pickerTarget = Triple(playlist.id, index, entry.voiceId) }
+                            text = if (isFa) "پخش همه" else "Play all",
+                            onClick = { onPlayPlaylist(playlist) }
                         )
                     }
+                    Spacer(modifier = Modifier.height(8.dp))
                     HorizontalDivider(color = colors.divider, thickness = 1.dp)
+
+                    playlist.entries.forEachIndexed { index, entry ->
+                        val story = storiesById[entry.storyId] ?: return@forEachIndexed
+                        val voiceName = resolveVoiceName(entry.voiceId)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onPlayEntry(playlist, index) }
+                                .padding(vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = story.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.textPrimary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                val mins = story.durationMinutes.toLocalizedDigits(uiLanguage)
+                                Text(
+                                    text = if (isFa) "$mins دقیقه" else "$mins min",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textSecondary
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            QuietPillButton(
+                                text = voiceName,
+                                onClick = { pickerTarget = Triple(playlist.id, index, entry.voiceId) }
+                            )
+                        }
+                        HorizontalDivider(color = colors.divider, thickness = 1.dp)
+                    }
                 }
             }
         }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        QuietActionRow(
+            label = if (isFa) "ساخت مجموعه جدید" else "New playlist",
+            onClick = onNewPlaylistClick
+        )
+        Spacer(modifier = Modifier.height(12.dp))
     }
 
     val activeTarget = pickerTarget
@@ -429,6 +485,7 @@ private fun PlaylistsScreen(
 private fun VoicesScreen(
     voices: List<VoiceProfile>,
     uiLanguage: StoryLanguage,
+    onPlaySample: (String) -> Unit,
     onRecordNewVoice: () -> Unit
 ) {
     val colors = LocalSomniaColors.current
@@ -452,7 +509,7 @@ private fun VoicesScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = voice.displayName(uiLanguage),
                             style = MaterialTheme.typography.titleMedium,
@@ -465,13 +522,24 @@ private fun VoicesScreen(
                             color = colors.textSecondary
                         )
                     }
-                    if (voice.isReady) {
-                        Box(
-                            modifier = Modifier
-                                .size(9.dp)
-                                .clip(CircleShape)
-                                .background(colors.accent)
-                        )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (voice.sampleFilePath != null) {
+                            QuietPillButton(
+                                text = if (isFa) "پخش نمونه" else "Play sample",
+                                onClick = { onPlaySample(voice.sampleFilePath) }
+                            )
+                        }
+                        if (voice.isReady) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.accent)
+                            )
+                        }
                     }
                 }
                 HorizontalDivider(color = colors.divider, thickness = 1.dp)
@@ -518,7 +586,8 @@ private fun MiniPlayerBar(
             StoryIllustrationArtwork(
                 motif = story.illustration.motif,
                 size = 46.dp,
-                cornerRadius = 10.dp
+                cornerRadius = 10.dp,
+                localImagePath = story.illustration.localImagePath
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -635,6 +704,7 @@ private fun NowPlayingSheet(
                 motif = story.illustration.motif,
                 size = 220.dp,
                 cornerRadius = 36.dp,
+                localImagePath = story.illustration.localImagePath,
                 modifier = Modifier.clickable { showStoryText = true }
             )
         }
@@ -981,12 +1051,59 @@ private fun VoicePickerSheet(
 @Composable
 private fun RecordVoiceSheet(
     uiLanguage: StoryLanguage,
+    storage: SomniaStorage?,
+    voiceRecorder: VoiceRecorderController?,
     onDismiss: () -> Unit,
-    onSaveVoice: (String, String) -> Unit
+    onSaveVoice: (String, String, String?, Int) -> Unit
 ) {
     val colors = LocalSomniaColors.current
     val isFa = uiLanguage == StoryLanguage.FA
     var name by remember { mutableStateOf("") }
+    var isRecording by remember { mutableStateOf(false) }
+    var recordingSeconds by remember { mutableIntStateOf(0) }
+    var recordedFilePath by remember { mutableStateOf<String?>(null) }
+    var recordedDurationSec by remember { mutableIntStateOf(10) }
+    val draftId = remember { "voice_${System.currentTimeMillis()}" }
+
+    val startMicRecording = {
+        val outFile = storage?.newVoiceFile(draftId)
+        if (outFile != null && voiceRecorder?.startRecording(outFile) == true) {
+            isRecording = true
+            recordingSeconds = 0
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) startMicRecording()
+    }
+
+    val importAudioLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null && storage != null) {
+            val copied = storage.copyImportedVoiceUri(uri, draftId)
+            if (copied != null) {
+                recordedFilePath = copied.first.absolutePath
+                recordedDurationSec = copied.second
+            }
+        }
+    }
+
+    LaunchedEffect(isRecording) {
+        while (isRecording) {
+            delay(1000L)
+            recordingSeconds += 1
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            voiceRecorder?.stopRecording()
+            voiceRecorder?.stopPreview()
+        }
+    }
 
     val sampleScript = if (isFa) {
         "«سلام عزیزم. امشب می‌خواهم برایت یک قصه‌ی قشنگ تعریف کنم. چشم‌هایت را ببند و خوب گوش کن. یکی بود، یکی نبود، غیر از خدا هیچ‌کس نبود.»"
@@ -1000,7 +1117,7 @@ private fun RecordVoiceSheet(
             .padding(horizontal = 24.dp, vertical = 16.dp)
     ) {
         Text(
-            text = if (isFa) "ضبط نمونه صدا (۱۰ ثانیه)" else "Record voice sample (10s)",
+            text = if (isFa) "ضبط یا انتخاب نمونه صدا (۱۰ ثانیه)" else "Record or import voice sample (10s)",
             style = MaterialTheme.typography.titleLarge,
             color = colors.textPrimary
         )
@@ -1027,6 +1144,63 @@ private fun RecordVoiceSheet(
             color = colors.textPrimary
         )
 
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val recLabel = if (isRecording) {
+                val secStr = recordingSeconds.toLocalizedDigits(uiLanguage)
+                if (isFa) "توقف ضبط ($secStr ثانیه)" else "Stop (${secStr}s)"
+            } else {
+                if (isFa) "شروع ضبط با میکروفون" else "Record with mic"
+            }
+
+            QuietPillButton(
+                text = recLabel,
+                onClick = {
+                    if (isRecording) {
+                        val res = voiceRecorder?.stopRecording()
+                        isRecording = false
+                        if (res != null) {
+                            recordedFilePath = res.first.absolutePath
+                            recordedDurationSec = res.second
+                        }
+                    } else {
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                }
+            )
+
+            QuietPillButton(
+                text = if (isFa) "انتخاب فایل صوتی" else "Import audio file",
+                onClick = { importAudioLauncher.launch("audio/*") }
+            )
+        }
+
+        val currentPath = recordedFilePath
+        if (currentPath != null) {
+            Spacer(modifier = Modifier.height(12.dp))
+            val durStr = recordedDurationSec.toLocalizedDigits(uiLanguage)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isFa) "نمونه آماده است ($durStr ثانیه)" else "Sample ready (${durStr}s)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.accent
+                )
+                QuietPillButton(
+                    text = if (isFa) "پخش نمونه" else "Listen to sample",
+                    onClick = { voiceRecorder?.playPreview(currentPath) }
+                )
+            }
+        }
+
         Spacer(modifier = Modifier.height(20.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1038,7 +1212,102 @@ private fun RecordVoiceSheet(
             Spacer(modifier = Modifier.width(8.dp))
             QuietPillButton(
                 text = if (isFa) "ذخیره صدا" else "Save voice",
-                onClick = { onSaveVoice(name, name) }
+                onClick = { onSaveVoice(name, name, recordedFilePath, recordedDurationSec) }
+            )
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun NewPlaylistSheet(
+    uiLanguage: StoryLanguage,
+    stories: List<Story>,
+    defaultVoiceId: String,
+    onDismiss: () -> Unit,
+    onSave: (String, List<String>, String) -> Unit
+) {
+    val colors = LocalSomniaColors.current
+    val isFa = uiLanguage == StoryLanguage.FA
+    var title by remember { mutableStateOf("") }
+    var selectedStoryIds by remember { mutableStateOf(stories.map { it.id }.toSet()) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 16.dp)
+    ) {
+        Text(
+            text = if (isFa) "ساخت مجموعه جدید" else "New playlist",
+            style = MaterialTheme.typography.titleLarge,
+            color = colors.textPrimary
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+
+        OutlinedTextField(
+            value = title,
+            onValueChange = { title = it },
+            label = { Text(if (isFa) "نام مجموعه" else "Playlist title") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Text(
+            text = if (isFa) "قصه‌های این مجموعه:" else "Stories in this playlist:",
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.textSecondary
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        HorizontalDivider(color = colors.divider, thickness = 1.dp)
+
+        stories.forEach { story ->
+            val isSelected = story.id in selectedStoryIds
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        selectedStoryIds = if (isSelected && selectedStoryIds.size > 1) {
+                            selectedStoryIds - story.id
+                        } else {
+                            selectedStoryIds + story.id
+                        }
+                    }
+                    .padding(vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = story.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (isSelected) colors.textPrimary else colors.textSecondary,
+                    modifier = Modifier.weight(1f)
+                )
+                Box(
+                    modifier = Modifier
+                        .size(12.dp)
+                        .clip(CircleShape)
+                        .background(if (isSelected) colors.accent else colors.divider)
+                )
+            }
+            HorizontalDivider(color = colors.divider, thickness = 1.dp)
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            TextButton(onClick = onDismiss) {
+                Text(if (isFa) "انصراف" else "Cancel", color = colors.textSecondary)
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            QuietPillButton(
+                text = if (isFa) "ذخیره مجموعه" else "Save playlist",
+                onClick = {
+                    val ordered = stories.map { it.id }.filter { it in selectedStoryIds }
+                    onSave(title, ordered, defaultVoiceId)
+                }
             )
         }
         Spacer(modifier = Modifier.height(16.dp))
