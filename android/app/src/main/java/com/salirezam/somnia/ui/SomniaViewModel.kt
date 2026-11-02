@@ -43,6 +43,8 @@ data class SomniaUiState(
     val activePlaylistIndex: Int = 0,
     val isPlaying: Boolean = false,
     val elapsedSeconds: Int = 0,
+    val playbackDurationSeconds: Int = 0,
+    val userSeekTargetSeconds: Int? = null,
     val sleepTimerMinutes: Int? = 20,
     val sleepTimerRemainingSeconds: Int? = 20 * 60,
     val selectedVoiceEngine: VoiceEngine = VoiceEngine.OMNIVOICE,
@@ -57,6 +59,13 @@ data class SomniaUiState(
 ) {
     val activeStory: Story?
         get() = stories.find { it.id == activeStoryId } ?: stories.firstOrNull()
+
+    val effectiveTotalSeconds: Int
+        get() = if (playbackDurationSeconds > 0) {
+            playbackDurationSeconds
+        } else {
+            ((activeStory?.durationMinutes ?: 2) * 60).coerceAtLeast(30)
+        }
 
     val playbackVolume: Float
         get() {
@@ -154,6 +163,8 @@ class SomniaViewModel : ViewModel() {
                 activePlaylistIndex = playlistIndex,
                 isPlaying = true,
                 elapsedSeconds = if (isSameStory) current.elapsedSeconds else 0,
+                playbackDurationSeconds = if (isSameStory) current.playbackDurationSeconds else 0,
+                userSeekTargetSeconds = null,
                 isPlayerSheetOpen = openSheet
             )
         }
@@ -211,11 +222,25 @@ class SomniaViewModel : ViewModel() {
         }
     }
 
+    fun setPlaybackDurationSeconds(seconds: Int) {
+        if (seconds <= 0) return
+        _state.update { it.copy(playbackDurationSeconds = seconds) }
+    }
+
+    fun consumeUserSeek() {
+        _state.update { it.copy(userSeekTargetSeconds = null) }
+    }
+
     fun tickPlaybackSecond(currentPositionSec: Int? = null, totalDurationSec: Int? = null) {
         _state.update { current ->
             if (!current.isPlaying) return@update current
-            val storyDurationSec = totalDurationSec ?: ((current.activeStory?.durationMinutes ?: 10) * 60)
-            val nextElapsed = currentPositionSec ?: (current.elapsedSeconds + 1).coerceAtMost(storyDurationSec)
+            val nextTotal = if (totalDurationSec != null && totalDurationSec > 0) {
+                totalDurationSec
+            } else {
+                current.effectiveTotalSeconds
+            }
+            val nextElapsed = currentPositionSec?.coerceIn(0, nextTotal)
+                ?: (current.elapsedSeconds + 1).coerceAtMost(nextTotal)
 
             val rem = current.sleepTimerRemainingSeconds
             if (rem != null) {
@@ -223,31 +248,42 @@ class SomniaViewModel : ViewModel() {
                     return@update current.copy(
                         isPlaying = false,
                         elapsedSeconds = nextElapsed,
+                        playbackDurationSeconds = if (totalDurationSec != null && totalDurationSec > 0) totalDurationSec else current.playbackDurationSeconds,
                         sleepTimerRemainingSeconds = 0
                     )
                 }
                 return@update current.copy(
                     elapsedSeconds = nextElapsed,
+                    playbackDurationSeconds = if (totalDurationSec != null && totalDurationSec > 0) totalDurationSec else current.playbackDurationSeconds,
                     sleepTimerRemainingSeconds = rem - 1
                 )
             }
-            current.copy(elapsedSeconds = nextElapsed)
+            current.copy(
+                elapsedSeconds = nextElapsed,
+                playbackDurationSeconds = if (totalDurationSec != null && totalDurationSec > 0) totalDurationSec else current.playbackDurationSeconds
+            )
         }
     }
 
     fun seekBySeconds(deltaSeconds: Int) {
         _state.update { current ->
-            val totalSeconds = (current.activeStory?.durationMinutes ?: 10) * 60
+            val totalSeconds = current.effectiveTotalSeconds
             val next = (current.elapsedSeconds + deltaSeconds).coerceIn(0, totalSeconds)
-            current.copy(elapsedSeconds = next)
+            current.copy(
+                elapsedSeconds = next,
+                userSeekTargetSeconds = next
+            )
         }
     }
 
     fun seekToFraction(fraction: Float) {
         _state.update { current ->
-            val totalSeconds = (current.activeStory?.durationMinutes ?: 10) * 60
+            val totalSeconds = current.effectiveTotalSeconds
             val next = (totalSeconds * fraction).toInt().coerceIn(0, totalSeconds)
-            current.copy(elapsedSeconds = next)
+            current.copy(
+                elapsedSeconds = next,
+                userSeekTargetSeconds = next
+            )
         }
     }
 

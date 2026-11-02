@@ -109,7 +109,7 @@ fun SomniaApp(
             bottomBar = {
                 Column(modifier = Modifier.background(colors.background)) {
                     if (activeStory != null) {
-                        val totalSecs = (activeStory.durationMinutes * 60).coerceAtLeast(60)
+                        val totalSecs = state.effectiveTotalSeconds
                         val miniFraction = (state.elapsedSeconds.toFloat() / totalSecs.toFloat()).coerceIn(0f, 1f)
                         MiniPlayerBar(
                             story = activeStory,
@@ -216,6 +216,7 @@ fun SomniaApp(
                     isPlaying = state.isPlaying,
                     isGenerating = activeStory.id in state.generatingStoryIds,
                     elapsedSeconds = state.elapsedSeconds,
+                    totalDurationSeconds = state.effectiveTotalSeconds,
                     sleepTimerMinutes = state.sleepTimerMinutes,
                     selectedVoiceEngine = state.selectedVoiceEngine,
                     selectedCoverEngine = state.selectedCoverEngine,
@@ -784,6 +785,7 @@ private fun NowPlayingSheet(
     isPlaying: Boolean,
     isGenerating: Boolean,
     elapsedSeconds: Int,
+    totalDurationSeconds: Int,
     sleepTimerMinutes: Int?,
     selectedVoiceEngine: VoiceEngine,
     selectedCoverEngine: CoverEngine,
@@ -800,7 +802,7 @@ private fun NowPlayingSheet(
 ) {
     val colors = LocalSomniaColors.current
     val isFa = uiLanguage == StoryLanguage.FA
-    val totalSeconds = (story.durationMinutes * 60).coerceAtLeast(60)
+    val totalSeconds = totalDurationSeconds.coerceAtLeast(1)
     val fraction = (elapsedSeconds.toFloat() / totalSeconds.toFloat()).coerceIn(0f, 1f)
     val currentScene = story.sceneAtFraction(fraction)
     val sceneCount = story.scenes.size.coerceAtLeast(1)

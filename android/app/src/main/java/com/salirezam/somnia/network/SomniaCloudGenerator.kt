@@ -442,6 +442,7 @@ class SomniaCloudGenerator(
         var tempWav: File? = null
         return try {
             val langName = if (language == StoryLanguage.FA) "Persian" else "English"
+            val cleanStoryText = storyText.replace(Regex("\\s+"), " ").trim()
             val randomIp = "${11 + Random().nextInt(200)}.${1 + Random().nextInt(250)}.${1 + Random().nextInt(250)}.${1 + Random().nextInt(250)}"
 
             val eventId = if (voiceSampleFile != null && voiceSampleFile.exists()) {
@@ -449,9 +450,9 @@ class SomniaCloudGenerator(
                     if (it != voiceSampleFile) tempWav = it
                 }
                 val uploadedPath = uploadAudioSample(wavFile, randomIp) ?: return false
-                startCloneCall(storyText, langName, uploadedPath, refText, randomIp)
+                startCloneCall(cleanStoryText, langName, uploadedPath, refText, randomIp)
             } else {
-                startDesignCall(storyText, langName, isFemaleVoice, randomIp)
+                startDesignCall(cleanStoryText, langName, isFemaleVoice, randomIp)
             } ?: return false
 
             val endpoint = if (voiceSampleFile != null && voiceSampleFile.exists()) "_clone_fn" else "_design_fn"

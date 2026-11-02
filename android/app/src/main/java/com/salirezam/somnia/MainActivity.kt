@@ -21,7 +21,6 @@ import com.salirezam.somnia.ui.SomniaViewModel
 import kotlinx.coroutines.delay
 import java.io.File
 import java.util.Locale
-import kotlin.math.abs
 
 class MainActivity : ComponentActivity() {
     private val viewModel: SomniaViewModel by viewModels()
@@ -62,23 +61,14 @@ class MainActivity : ComponentActivity() {
             val localAudioPath = activeStory?.audioPathsByVoice?.get(state.activeVoiceId)
                 ?: activeStory?.audioPathForVoice(state.activeVoiceId)
 
-            LaunchedEffect(state.elapsedSeconds) {
-                val mp = mediaPlayer ?: return@LaunchedEffect
-                if (mp.isPlaying && mp.duration > 0) {
-                    val totalStoryVirtualSec = ((activeStory?.durationMinutes ?: 10) * 60).coerceAtLeast(60)
-                    val targetFraction = (state.elapsedSeconds.toFloat() / totalStoryVirtualSec.toFloat()).coerceIn(0f, 1f)
-                    val mpDurationSec = (mp.duration / 1000).coerceAtLeast(1)
-                    val currentPosSec = (mp.currentPosition / 1000).coerceAtLeast(0)
-                    // If user scrubbed seekbar, sync MediaPlayer position
-                    if (abs(state.elapsedSeconds - currentPosSec) > 3) {
-                        val targetMs = if (state.elapsedSeconds <= mpDurationSec) {
-                            state.elapsedSeconds * 1000
-                        } else {
-                            (targetFraction * mp.duration).toInt()
-                        }
-                        runCatching { mp.seekTo(targetMs.coerceIn(0, mp.duration)) }
-                    }
+            LaunchedEffect(state.userSeekTargetSeconds) {
+                val targetSec = state.userSeekTargetSeconds ?: return@LaunchedEffect
+                val mp = mediaPlayer
+                if (mp != null && mp.duration > 0) {
+                    val targetMs = (targetSec * 1000).coerceIn(0, mp.duration)
+                    runCatching { mp.seekTo(targetMs) }
                 }
+                viewModel.consumeUserSeek()
             }
 
             LaunchedEffect(state.isPlaying, state.activeStoryId, state.activeVoiceId, localAudioPath, ttsReady) {
@@ -121,9 +111,7 @@ class MainActivity : ComponentActivity() {
                         mp.setVolume(vol, vol)
                         val posSec = (mp.currentPosition / 1000).coerceAtLeast(0)
                         val durSec = (mp.duration / 1000).coerceAtLeast(1)
-                        val storyVirtualSec = ((viewModel.state.value.activeStory?.durationMinutes ?: 10) * 60).coerceAtLeast(60)
-                        val scaledSec = ((posSec.toFloat() / durSec.toFloat()) * storyVirtualSec).toInt()
-                        viewModel.tickPlaybackSecond(scaledSec, storyVirtualSec)
+                        viewModel.tickPlaybackSecond(posSec, durSec)
                     } else if (tts?.isSpeaking == true) {
                         viewModel.tickPlaybackSecond()
                     }
@@ -154,6 +142,8 @@ class MainActivity : ComponentActivity() {
                     viewModel.onStoryPlaybackFinished()
                 }
                 prepare()
+                val durSec = (duration / 1000).coerceAtLeast(1)
+                viewModel.setPlaybackDurationSeconds(durSec)
                 start()
             }
             activeMediaFilePath = filePath

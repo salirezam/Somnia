@@ -12,6 +12,7 @@ import com.salirezam.somnia.ui.theme.ThemeMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -155,5 +156,32 @@ class SomniaViewModelTest {
 
         assertEquals(VoiceEngine.LOCAL_SAMPLE, VoiceEngine.fromKey("local_sample"))
         assertEquals(CoverEngine.POLLINATIONS_AI, CoverEngine.fromKey("pollinations_ai"))
+    }
+
+    @Test
+    fun playbackTicksAdvanceSmoothlyWithoutTriggeringUserSeekJumps() {
+        val vm = SomniaViewModel()
+        val story = vm.state.value.stories.first()
+        vm.playStory(story)
+        vm.setPlaybackDurationSeconds(60)
+        assertEquals(60, vm.state.value.effectiveTotalSeconds)
+        assertNull(vm.state.value.userSeekTargetSeconds)
+
+        // Normal 1-second playback ticks must NOT set userSeekTargetSeconds
+        vm.tickPlaybackSecond(currentPositionSec = 1, totalDurationSec = 60)
+        assertEquals(1, vm.state.value.elapsedSeconds)
+        assertNull(vm.state.value.userSeekTargetSeconds)
+
+        vm.tickPlaybackSecond(currentPositionSec = 2, totalDurationSec = 60)
+        assertEquals(2, vm.state.value.elapsedSeconds)
+        assertNull(vm.state.value.userSeekTargetSeconds)
+
+        // Only explicit user seek sets userSeekTargetSeconds
+        vm.seekBySeconds(15)
+        assertEquals(17, vm.state.value.elapsedSeconds)
+        assertEquals(17, vm.state.value.userSeekTargetSeconds)
+
+        vm.consumeUserSeek()
+        assertNull(vm.state.value.userSeekTargetSeconds)
     }
 }
