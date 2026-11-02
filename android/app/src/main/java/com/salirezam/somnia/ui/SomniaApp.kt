@@ -71,6 +71,7 @@ import com.salirezam.somnia.data.SomniaStorage
 import com.salirezam.somnia.model.Playlist
 import com.salirezam.somnia.model.Story
 import com.salirezam.somnia.model.StoryLanguage
+import com.salirezam.somnia.model.VoiceMood
 import com.salirezam.somnia.model.VoiceProfile
 import com.salirezam.somnia.model.formatSeconds
 import com.salirezam.somnia.model.toLocalizedDigits
@@ -517,10 +518,19 @@ private fun VoicesScreen(
         LazyColumn(modifier = Modifier.weight(1f)) {
             items(voices, key = { it.id }) { voice ->
                 val secs = voice.sampleSeconds.toLocalizedDigits(uiLanguage)
-                val status = if (voice.isReady) {
+                val optionalMoodNames = voice.recordedOptionalMoods.joinToString(if (isFa) "، " else ", ") {
+                    it.displayName(uiLanguage)
+                }
+                val baseStatus = if (voice.isReady) {
                     if (isFa) "آماده ($secs ثانیه نمونه)" else "Ready (${secs}s sample)"
                 } else {
                     if (isFa) "نیاز به ضبط نمونه" else "Needs recording"
+                }
+                val status = if (optionalMoodNames.isNotEmpty()) {
+                    if (isFa) "$baseStatus  •  حالت‌ها: $optionalMoodNames"
+                    else "$baseStatus  •  Moods: $optionalMoodNames"
+                } else {
+                    baseStatus
                 }
 
                 Row(
@@ -1125,7 +1135,7 @@ private fun RecordVoiceSheet(
     storage: SomniaStorage?,
     voiceRecorder: VoiceRecorderController?,
     onDismiss: () -> Unit,
-    onSaveVoice: (String?, String, String, String?, Int) -> Unit,
+    onSaveVoice: (String?, String, String, String?, Int, Map<VoiceMood, String>) -> Unit,
     onDeleteVoice: (String) -> Unit
 ) {
     val colors = LocalSomniaColors.current
@@ -1133,6 +1143,7 @@ private fun RecordVoiceSheet(
     var name by remember(editingVoice?.id) {
         mutableStateOf(editingVoice?.displayName(uiLanguage) ?: "")
     }
+    var selectedMood by remember { mutableStateOf(VoiceMood.CALM) }
     var isRecording by remember { mutableStateOf(false) }
     var recordingSeconds by remember { mutableIntStateOf(0) }
     var recordedFilePath by remember(editingVoice?.id) {
@@ -1141,12 +1152,16 @@ private fun RecordVoiceSheet(
     var recordedDurationSec by remember(editingVoice?.id) {
         mutableIntStateOf(editingVoice?.sampleSeconds ?: 10)
     }
+    var moodSamples by remember(editingVoice?.id) {
+        mutableStateOf(editingVoice?.moodSamples ?: emptyMap())
+    }
     val draftId = remember(editingVoice?.id) {
         editingVoice?.id ?: "voice_${System.currentTimeMillis()}"
     }
 
     val startMicRecording = {
-        val outFile = storage?.newVoiceFile(draftId)
+        val fileKey = if (selectedMood == VoiceMood.CALM) draftId else "${draftId}_${selectedMood.key}"
+        val outFile = storage?.newVoiceFile(fileKey)
         if (outFile != null && voiceRecorder?.startRecording(outFile) == true) {
             isRecording = true
             recordingSeconds = 0
@@ -1163,10 +1178,15 @@ private fun RecordVoiceSheet(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null && storage != null) {
-            val copied = storage.copyImportedVoiceUri(uri, draftId)
+            val fileKey = if (selectedMood == VoiceMood.CALM) draftId else "${draftId}_${selectedMood.key}"
+            val copied = storage.copyImportedVoiceUri(uri, fileKey)
             if (copied != null) {
-                recordedFilePath = copied.first.absolutePath
-                recordedDurationSec = copied.second
+                if (selectedMood == VoiceMood.CALM) {
+                    recordedFilePath = copied.first.absolutePath
+                    recordedDurationSec = copied.second
+                } else {
+                    moodSamples = moodSamples + (selectedMood to copied.first.absolutePath)
+                }
             }
         }
     }
@@ -1185,11 +1205,7 @@ private fun RecordVoiceSheet(
         }
     }
 
-    val sampleScript = if (isFa) {
-        "«سلام عزیزم. امشب می‌خواهم برایت یک قصه‌ی قشنگ تعریف کنم. چشم‌هایت را ببند و خوب گوش کن. یکی بود، یکی نبود، غیر از خدا هیچ‌کس نبود.»"
-    } else {
-        "“Hello sweetheart. Tonight I'm going to tell you a lovely little story. Close your eyes, get cozy, and listen carefully.”"
-    }
+    val sampleScript = "«${selectedMood.script(uiLanguage)}»"
 
     Column(
         modifier = Modifier
@@ -1198,7 +1214,7 @@ private fun RecordVoiceSheet(
     ) {
         Text(
             text = if (editingVoice != null) {
-                if (isFa) "ویرایش صدا و نمونه ضبط‌شده" else "Edit voice & sample"
+                if (isFa) "ویرایش صدا و حالت‌های احساسی" else "Edit voice & mood clips"
             } else {
                 if (isFa) "ضبط یا انتخاب نمونه صدا (۱۰ ثانیه)" else "Record or import voice sample (10s)"
             },
@@ -1214,21 +1230,84 @@ private fun RecordVoiceSheet(
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
         Text(
-            text = if (isFa) "متن راهنما را با لحن آرام شبانه بخوانید:" else "Read this script in a calm bedtime voice:",
-            style = MaterialTheme.typography.bodyMedium,
+            text = if (isFa) {
+                "حالت صدا (اصلی + حالت‌های اختیاری هیجان‌زده، مرموز و خواب‌آلود):"
+            } else {
+                "Voice mood (Main + optional Excited, Mysterious & Sleepy clips):"
+            },
+            style = MaterialTheme.typography.labelMedium,
             color = colors.textSecondary
         )
         Spacer(modifier = Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            VoiceMood.entries.forEach { mood ->
+                val isSelected = mood == selectedMood
+                val hasClip = if (mood == VoiceMood.CALM) {
+                    recordedFilePath != null
+                } else {
+                    !moodSamples[mood].isNullOrEmpty()
+                }
+                val label = buildString {
+                    append(mood.displayName(uiLanguage))
+                    if (hasClip) append(" •")
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .border(
+                            width = 1.dp,
+                            color = if (isSelected) colors.accent else colors.divider,
+                            shape = RoundedCornerShape(20.dp)
+                        )
+                        .background(
+                            if (isSelected) colors.accent.copy(alpha = 0.18f)
+                            else colors.background.copy(alpha = 0.45f)
+                        )
+                        .clickable {
+                            if (isRecording) {
+                                voiceRecorder?.stopRecording()
+                                isRecording = false
+                            }
+                            selectedMood = mood
+                        }
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isSelected) colors.accent else colors.textPrimary
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Text(
+            text = if (selectedMood == VoiceMood.CALM) {
+                if (isFa) "متن اصلی (لحن آرام شبانه):" else "Main script (calm bedtime voice):"
+            } else {
+                val mName = selectedMood.displayName(uiLanguage)
+                if (isFa) "متن اختیاری برای حالت «$mName»:" else "Optional script for \"$mName\" mood:"
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.textSecondary
+        )
+        Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = sampleScript,
             style = MaterialTheme.typography.bodyLarge,
             color = colors.textPrimary
         )
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1249,8 +1328,12 @@ private fun RecordVoiceSheet(
                         val res = voiceRecorder?.stopRecording()
                         isRecording = false
                         if (res != null) {
-                            recordedFilePath = res.first.absolutePath
-                            recordedDurationSec = res.second
+                            if (selectedMood == VoiceMood.CALM) {
+                                recordedFilePath = res.first.absolutePath
+                                recordedDurationSec = res.second
+                            } else {
+                                moodSamples = moodSamples + (selectedMood to res.first.absolutePath)
+                            }
                         }
                     } else {
                         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -1264,7 +1347,11 @@ private fun RecordVoiceSheet(
             )
         }
 
-        val currentPath = recordedFilePath
+        val currentPath = if (selectedMood == VoiceMood.CALM) {
+            recordedFilePath
+        } else {
+            moodSamples[selectedMood]
+        }
         if (currentPath != null) {
             Spacer(modifier = Modifier.height(12.dp))
             val durStr = recordedDurationSec.toLocalizedDigits(uiLanguage)
@@ -1274,14 +1361,27 @@ private fun RecordVoiceSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (isFa) "نمونه آماده است ($durStr ثانیه)" else "Sample ready (${durStr}s)",
+                    text = if (selectedMood == VoiceMood.CALM) {
+                        if (isFa) "نمونه اصلی آماده است ($durStr ثانیه)" else "Main sample ready (${durStr}s)"
+                    } else {
+                        val mName = selectedMood.displayName(uiLanguage)
+                        if (isFa) "نمونه «$mName» آماده است" else "$mName sample ready"
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.accent
                 )
-                QuietPillButton(
-                    text = if (isFa) "پخش نمونه" else "Listen to sample",
-                    onClick = { voiceRecorder?.playPreview(currentPath) }
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    QuietPillButton(
+                        text = if (isFa) "پخش نمونه" else "Listen",
+                        onClick = { voiceRecorder?.playPreview(currentPath) }
+                    )
+                    if (selectedMood != VoiceMood.CALM) {
+                        QuietPillButton(
+                            text = if (isFa) "پاک کردن" else "Clear",
+                            onClick = { moodSamples = moodSamples - selectedMood }
+                        )
+                    }
+                }
             }
         }
 
@@ -1312,7 +1412,8 @@ private fun RecordVoiceSheet(
                             name,
                             name,
                             recordedFilePath,
-                            recordedDurationSec
+                            recordedDurationSec,
+                            moodSamples
                         )
                     }
                 )

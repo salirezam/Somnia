@@ -10,6 +10,7 @@ import com.salirezam.somnia.model.Story
 import com.salirezam.somnia.model.StoryIllustration
 import com.salirezam.somnia.model.StoryLanguage
 import com.salirezam.somnia.model.StoryScene
+import com.salirezam.somnia.model.VoiceMood
 import com.salirezam.somnia.model.VoiceProfile
 import com.salirezam.somnia.model.buildStoryScenes
 import com.salirezam.somnia.ui.SomniaUiState
@@ -112,6 +113,11 @@ class SomniaStorage(private val context: Context) {
                 put("sampleSeconds", v.sampleSeconds)
                 put("isReady", v.isReady)
                 if (v.sampleFilePath != null) put("sampleFilePath", v.sampleFilePath)
+                if (v.moodSamples.isNotEmpty()) {
+                    val moodObj = JSONObject()
+                    v.moodSamples.forEach { (mood, path) -> moodObj.put(mood.key, path) }
+                    put("moodSamples", moodObj)
+                }
             })
         }
     }
@@ -121,13 +127,25 @@ class SomniaStorage(private val context: Context) {
         return (0 until arr.length()).mapNotNull { idx ->
             val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
             val path = obj.optString("sampleFilePath", "").ifEmpty { null }
+            val moodObj = obj.optJSONObject("moodSamples")
+            val moods = mutableMapOf<VoiceMood, String>()
+            if (moodObj != null) {
+                val keys = moodObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val mood = VoiceMood.fromKey(k) ?: continue
+                    val p = moodObj.optString(k, "")
+                    if (p.isNotEmpty()) moods[mood] = p
+                }
+            }
             VoiceProfile(
                 id = obj.getString("id"),
                 nameFa = obj.getString("nameFa"),
                 nameEn = obj.getString("nameEn"),
                 sampleSeconds = obj.optInt("sampleSeconds", 10),
                 isReady = obj.optBoolean("isReady", true),
-                sampleFilePath = path
+                sampleFilePath = path,
+                moodSamples = moods
             )
         }
     }

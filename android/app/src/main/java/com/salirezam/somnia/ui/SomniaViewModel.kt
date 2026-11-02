@@ -9,6 +9,7 @@ import com.salirezam.somnia.model.PlaylistEntry
 import com.salirezam.somnia.model.Story
 import com.salirezam.somnia.model.StoryIllustration
 import com.salirezam.somnia.model.StoryLanguage
+import com.salirezam.somnia.model.VoiceMood
 import com.salirezam.somnia.model.VoiceProfile
 import com.salirezam.somnia.model.buildStoryIllustrationPrompt
 import com.salirezam.somnia.model.buildStoryScenes
@@ -312,26 +313,28 @@ class SomniaViewModel : ViewModel() {
     }
 
     fun saveVoiceProfile(
-        id: String?,
+        existingId: String?,
         nameFa: String,
         nameEn: String,
         sampleFilePath: String? = null,
-        sampleSeconds: Int = 10
+        sampleSeconds: Int = 10,
+        moodSamples: Map<VoiceMood, String> = emptyMap()
     ) {
         val cleanFa = nameFa.trim().ifEmpty { nameEn.trim() }
         val cleanEn = nameEn.trim().ifEmpty { cleanFa }
         if (cleanFa.isEmpty()) return
 
         updateAndPersist { current ->
-            val updatedVoices = if (id != null && current.voices.any { it.id == id }) {
+            val updatedVoices = if (existingId != null && current.voices.any { it.id == existingId }) {
                 current.voices.map { existing ->
-                    if (existing.id != id) existing
+                    if (existing.id != existingId) existing
                     else existing.copy(
                         nameFa = cleanFa,
                         nameEn = cleanEn,
                         sampleSeconds = sampleSeconds.coerceAtLeast(1),
                         isReady = true,
-                        sampleFilePath = sampleFilePath ?: existing.sampleFilePath
+                        sampleFilePath = sampleFilePath ?: existing.sampleFilePath,
+                        moodSamples = existing.moodSamples + moodSamples
                     )
                 }
             } else {
@@ -341,7 +344,8 @@ class SomniaViewModel : ViewModel() {
                     nameEn = cleanEn,
                     sampleSeconds = sampleSeconds.coerceAtLeast(1),
                     isReady = true,
-                    sampleFilePath = sampleFilePath
+                    sampleFilePath = sampleFilePath,
+                    moodSamples = moodSamples
                 )
                 current.voices + newVoice
             }
@@ -357,14 +361,16 @@ class SomniaViewModel : ViewModel() {
         nameFa: String,
         nameEn: String,
         sampleFilePath: String? = null,
-        sampleSeconds: Int = 10
+        sampleSeconds: Int = 10,
+        moodSamples: Map<VoiceMood, String> = emptyMap()
     ) {
         saveVoiceProfile(
-            id = null,
+            existingId = null,
             nameFa = nameFa,
             nameEn = nameEn,
             sampleFilePath = sampleFilePath,
-            sampleSeconds = sampleSeconds
+            sampleSeconds = sampleSeconds,
+            moodSamples = moodSamples
         )
     }
 
@@ -377,6 +383,9 @@ class SomniaViewModel : ViewModel() {
             val fallbackId = remainingVoices.first().id
 
             removed?.sampleFilePath?.let { path ->
+                runCatching { File(path).delete() }
+            }
+            removed?.moodSamples?.values?.forEach { path ->
                 runCatching { File(path).delete() }
             }
 

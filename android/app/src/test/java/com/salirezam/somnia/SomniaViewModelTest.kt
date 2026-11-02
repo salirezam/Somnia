@@ -2,6 +2,7 @@ package com.salirezam.somnia
 
 import com.salirezam.somnia.model.STORYBOOK_CARTOON_STYLE
 import com.salirezam.somnia.model.StoryLanguage
+import com.salirezam.somnia.model.VoiceMood
 import com.salirezam.somnia.model.formatSeconds
 import com.salirezam.somnia.model.toLocalizedDigits
 import com.salirezam.somnia.ui.SomniaViewModel
@@ -78,12 +79,23 @@ class SomniaViewModelTest {
             nameFa = "صدای بابا علیرضا",
             nameEn = "Dad Alireza",
             sampleFilePath = "/tmp/dad_new.m4a",
-            sampleSeconds = 12
+            sampleSeconds = 12,
+            moodSamples = mapOf(
+                VoiceMood.EXCITED to "/tmp/dad_excited.m4a",
+                VoiceMood.SCARY to "/tmp/dad_scary.m4a",
+                VoiceMood.SLEEPY to "/tmp/dad_sleepy.m4a"
+            )
         )
         val editedDad = vm.state.value.voices.first { it.id == "voice_dad" }
         assertEquals("صدای بابا علیرضا", editedDad.nameFa)
         assertEquals("Dad Alireza", editedDad.nameEn)
         assertEquals(12, editedDad.sampleSeconds)
+        assertEquals(
+            listOf(VoiceMood.EXCITED, VoiceMood.SCARY, VoiceMood.SLEEPY),
+            editedDad.recordedOptionalMoods
+        )
+        assertEquals("/tmp/dad_scary.m4a", editedDad.samplePathForMood(VoiceMood.SCARY))
+        assertEquals("/tmp/dad_new.m4a", editedDad.samplePathForMood(VoiceMood.CALM))
 
         vm.deleteVoiceProfile("voice_dad")
         assertFalse(vm.state.value.voices.any { it.id == "voice_dad" })

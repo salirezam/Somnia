@@ -5,6 +5,56 @@ enum class StoryLanguage(val code: String, val labelFa: String, val labelEn: Str
     EN("en", "انگلیسی", "English")
 }
 
+enum class VoiceMood(
+    val key: String,
+    val labelFa: String,
+    val labelEn: String,
+    val scriptFa: String,
+    val scriptEn: String
+) {
+    CALM(
+        key = "calm",
+        labelFa = "آرام (اصلی)",
+        labelEn = "Calm (Main)",
+        scriptFa = "سلام عزیزم. امشب می‌خواهم برایت یک قصه‌ی قشنگ تعریف کنم. چشم‌هایت را ببند و خوب گوش کن. یکی بود، یکی نبود، غیر از خدا هیچ‌کس نبود.",
+        scriptEn = "Hello sweetheart. Tonight I'm going to tell you a lovely little story. Close your eyes, get cozy, and listen carefully."
+    ),
+    EXCITED(
+        key = "excited",
+        labelFa = "هیجان‌زده",
+        labelEn = "Excited",
+        scriptFa = "وای! باورت می‌شه؟ خرگوش کوچولو بالاخره دوستش رو پیدا کرد!",
+        scriptEn = "Wow! Can you believe it? The little bunny finally found his friend!"
+    ),
+    SCARY(
+        key = "scary",
+        labelFa = "مرموز / ترسناک",
+        labelEn = "Mysterious / Scary",
+        scriptFa = "یه‌دفعه، از توی تاریکی، یه صدای عجیب اومد…",
+        scriptEn = "Suddenly, out of the dark shadows, a strange sound echoed…"
+    ),
+    SLEEPY(
+        key = "sleepy",
+        labelFa = "خواب‌آلود",
+        labelEn = "Sleepy",
+        scriptFa = "حالا دیگه وقت خوابه… چشم‌هات رو ببند… شب بخیر عزیزم.",
+        scriptEn = "Now it's time to sleep… close your eyes… goodnight sweetheart."
+    );
+
+    fun displayName(lang: StoryLanguage): String =
+        if (lang == StoryLanguage.FA) labelFa else labelEn
+
+    fun script(lang: StoryLanguage): String =
+        if (lang == StoryLanguage.FA) scriptFa else scriptEn
+
+    companion object {
+        val optionalMoods: List<VoiceMood> = listOf(EXCITED, SCARY, SLEEPY)
+
+        fun fromKey(key: String): VoiceMood? =
+            entries.find { it.key.equals(key, ignoreCase = true) || it.name.equals(key, ignoreCase = true) }
+    }
+}
+
 enum class IllustrationMotif {
     SLEEPING_FOX,
     MOON_BEAR,
@@ -32,10 +82,17 @@ data class VoiceProfile(
     val nameEn: String,
     val sampleSeconds: Int,
     val isReady: Boolean,
-    val sampleFilePath: String? = null
+    val sampleFilePath: String? = null,
+    val moodSamples: Map<VoiceMood, String> = emptyMap()
 ) {
     fun displayName(lang: StoryLanguage): String =
         if (lang == StoryLanguage.FA) nameFa else nameEn
+
+    fun samplePathForMood(mood: VoiceMood): String? =
+        moodSamples[mood] ?: sampleFilePath
+
+    val recordedOptionalMoods: List<VoiceMood>
+        get() = VoiceMood.optionalMoods.filter { !moodSamples[it].isNullOrEmpty() }
 }
 
 data class Story(
