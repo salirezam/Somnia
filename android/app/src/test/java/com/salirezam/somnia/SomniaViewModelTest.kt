@@ -1,7 +1,9 @@
 package com.salirezam.somnia
 
+import com.salirezam.somnia.model.CoverEngine
 import com.salirezam.somnia.model.STORYBOOK_CARTOON_STYLE
 import com.salirezam.somnia.model.StoryLanguage
+import com.salirezam.somnia.model.VoiceEngine
 import com.salirezam.somnia.model.VoiceMood
 import com.salirezam.somnia.model.formatSeconds
 import com.salirezam.somnia.model.toLocalizedDigits
@@ -131,5 +133,21 @@ class SomniaViewModelTest {
         vm.onStoryPlaybackFinished()
         assertEquals(playlist.entries[1].storyId, vm.state.value.activeStoryId)
         assertEquals(playlist.entries[1].voiceId, vm.state.value.activeVoiceId)
+    }
+
+    @Test
+    fun selectingVoiceAndCoverEnginesUpdatesActiveEngineWithoutSilentFallback() {
+        val vm = SomniaViewModel()
+        assertEquals(VoiceEngine.OMNIVOICE, vm.state.value.selectedVoiceEngine)
+        assertEquals(CoverEngine.SOMNIA_CARTOON, vm.state.value.selectedCoverEngine)
+
+        vm.selectVoiceEngine(VoiceEngine.GOOGLE_TTS)
+        assertEquals(VoiceEngine.GOOGLE_TTS, vm.state.value.selectedVoiceEngine)
+
+        vm.selectCoverEngine(CoverEngine.POLLINATIONS_AI)
+        assertEquals(CoverEngine.POLLINATIONS_AI, vm.state.value.selectedCoverEngine)
+
+        assertEquals(VoiceEngine.LOCAL_SAMPLE, VoiceEngine.fromKey("local_sample"))
+        assertEquals(CoverEngine.POLLINATIONS_AI, CoverEngine.fromKey("pollinations_ai"))
     }
 }

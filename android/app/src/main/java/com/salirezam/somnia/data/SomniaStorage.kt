@@ -3,6 +3,7 @@ package com.salirezam.somnia.data
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import com.salirezam.somnia.model.CoverEngine
 import com.salirezam.somnia.model.IllustrationMotif
 import com.salirezam.somnia.model.Playlist
 import com.salirezam.somnia.model.PlaylistEntry
@@ -10,6 +11,7 @@ import com.salirezam.somnia.model.Story
 import com.salirezam.somnia.model.StoryIllustration
 import com.salirezam.somnia.model.StoryLanguage
 import com.salirezam.somnia.model.StoryScene
+import com.salirezam.somnia.model.VoiceEngine
 import com.salirezam.somnia.model.VoiceMood
 import com.salirezam.somnia.model.VoiceProfile
 import com.salirezam.somnia.model.buildStoryScenes
@@ -76,6 +78,8 @@ class SomniaStorage(private val context: Context) {
             val voices = parseVoices(root.optJSONArray("voices"))
             val stories = parseStories(root.optJSONArray("stories"))
             val playlists = parsePlaylists(root.optJSONArray("playlists"))
+            val voiceEngine = VoiceEngine.fromKey(root.optString("selectedVoiceEngine", VoiceEngine.OMNIVOICE.key))
+            val coverEngine = CoverEngine.fromKey(root.optString("selectedCoverEngine", CoverEngine.SOMNIA_CARTOON.key))
 
             val defaultState = SomniaUiState()
             defaultState.copy(
@@ -85,7 +89,9 @@ class SomniaStorage(private val context: Context) {
                 stories = stories.ifEmpty { defaultState.stories },
                 playlists = playlists.ifEmpty { defaultState.playlists },
                 activeStoryId = root.optString("activeStoryId", defaultState.activeStoryId),
-                activeVoiceId = root.optString("activeVoiceId", defaultState.activeVoiceId)
+                activeVoiceId = root.optString("activeVoiceId", defaultState.activeVoiceId),
+                selectedVoiceEngine = voiceEngine,
+                selectedCoverEngine = coverEngine
             )
         } catch (_: Exception) {
             null
@@ -99,6 +105,8 @@ class SomniaStorage(private val context: Context) {
                 put("themeMode", state.themeMode.name)
                 put("activeStoryId", state.activeStoryId)
                 put("activeVoiceId", state.activeVoiceId)
+                put("selectedVoiceEngine", state.selectedVoiceEngine.key)
+                put("selectedCoverEngine", state.selectedCoverEngine.key)
                 put("voices", encodeVoices(state.voices))
                 put("stories", encodeStories(state.stories))
                 put("playlists", encodePlaylists(state.playlists))

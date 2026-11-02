@@ -3,12 +3,14 @@ package com.salirezam.somnia.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.salirezam.somnia.data.SomniaStorage
+import com.salirezam.somnia.model.CoverEngine
 import com.salirezam.somnia.model.IllustrationMotif
 import com.salirezam.somnia.model.Playlist
 import com.salirezam.somnia.model.PlaylistEntry
 import com.salirezam.somnia.model.Story
 import com.salirezam.somnia.model.StoryIllustration
 import com.salirezam.somnia.model.StoryLanguage
+import com.salirezam.somnia.model.VoiceEngine
 import com.salirezam.somnia.model.VoiceMood
 import com.salirezam.somnia.model.VoiceProfile
 import com.salirezam.somnia.model.buildStoryIllustrationPrompt
@@ -43,6 +45,9 @@ data class SomniaUiState(
     val elapsedSeconds: Int = 0,
     val sleepTimerMinutes: Int? = 20,
     val sleepTimerRemainingSeconds: Int? = 20 * 60,
+    val selectedVoiceEngine: VoiceEngine = VoiceEngine.OMNIVOICE,
+    val selectedCoverEngine: CoverEngine = CoverEngine.SOMNIA_CARTOON,
+    val lastGenerationMessage: String? = null,
     val generatingStoryIds: Set<String> = emptySet(),
     val editingVoice: VoiceProfile? = null,
     val isPlayerSheetOpen: Boolean = false,
@@ -289,11 +294,25 @@ class SomniaViewModel : ViewModel() {
         _state.update { it.copy(isNewPlaylistOpen = open) }
     }
 
+    fun selectVoiceEngine(engine: VoiceEngine) {
+        updateAndPersist { it.copy(selectedVoiceEngine = engine) }
+    }
+
+    fun selectCoverEngine(engine: CoverEngine) {
+        updateAndPersist { it.copy(selectedCoverEngine = engine) }
+    }
+
+    fun clearGenerationMessage() {
+        _state.update { it.copy(lastGenerationMessage = null) }
+    }
+
     fun addStory(
         title: String,
         text: String,
         language: StoryLanguage,
-        enabledVoiceIds: List<String> = _state.value.voices.map { it.id }
+        enabledVoiceIds: List<String> = _state.value.voices.map { it.id },
+        voiceEngine: VoiceEngine = _state.value.selectedVoiceEngine,
+        coverEngine: CoverEngine = _state.value.selectedCoverEngine
     ) {
         val cleanTitle = title.trim()
         val cleanText = text.trim()
@@ -323,11 +342,13 @@ class SomniaViewModel : ViewModel() {
         updateAndPersist { current ->
             current.copy(
                 stories = listOf(newStory) + current.stories,
+                selectedVoiceEngine = voiceEngine,
+                selectedCoverEngine = coverEngine,
                 isAddStoryOpen = false
             )
         }
         if (storage != null) {
-            generateStoryAssets(newStory.id)
+            generateStoryAssets(newStory.id, voiceEngine = voiceEngine, coverEngine = coverEngine)
         }
     }
 
@@ -337,7 +358,8 @@ class SomniaViewModel : ViewModel() {
         nameEn: String,
         sampleFilePath: String? = null,
         sampleSeconds: Int = 10,
-        moodSamples: Map<VoiceMood, String> = emptyMap()
+        moodSamples: Map<VoiceMood, String> = emptyMap(),
+        engine: VoiceEngine = _state.value.selectedVoiceEngine
     ) {
         val cleanFa = nameFa.trim().ifEmpty { nameEn.trim() }
         val cleanEn = nameEn.trim().ifEmpty { cleanFa }
@@ -384,6 +406,7 @@ class SomniaViewModel : ViewModel() {
             current.copy(
                 voices = updatedVoices,
                 stories = updatedStories,
+                selectedVoiceEngine = engine,
                 isRecordVoiceOpen = false,
                 editingVoice = null
             )
@@ -391,30 +414,43 @@ class SomniaViewModel : ViewModel() {
 
         // Automatically generate story audio for this newly recorded/edited voice across all stories
         if (storage != null) {
-            generateVoiceAcrossAllStories(savedVoiceId)
+            generateVoiceAcrossAllStories(savedVoiceId, engine)
         }
     }
 
-    private fun generateVoiceAcrossAllStories(voiceId: String) {
+    private fun generateVoiceAcrossAllStories(voiceId: String, engine: VoiceEngine) {
         val somniaStorage = storage ?: return
         val storyIds = _state.value.stories
             .filter { voiceId in it.enabledVoiceIds }
             .map { it.id }
 
         viewModelScope.launch {
+            var successCount = 0
             for (storyId in storyIds) {
                 _state.update { it.copy(generatingStoryIds = it.generatingStoryIds + storyId) }
                 try {
-                    generateStoryVoicesInternal(
+                    val ok = generateStoryVoicesInternal(
                         somniaStorage = somniaStorage,
                         storyId = storyId,
                         forceRegenerate = true,
-                        targetVoiceIds = listOf(voiceId)
+                        targetVoiceIds = listOf(voiceId),
+                        engine = engine
                     )
+                    if (ok) successCount += 1
                 } finally {
                     _state.update { it.copy(generatingStoryIds = it.generatingStoryIds - storyId) }
                 }
             }
+            val isFa = _state.value.uiLanguage == StoryLanguage.FA
+            val engineName = engine.displayName(_state.value.uiLanguage)
+            val msg = if (successCount > 0) {
+                if (isFa) "ساخت صدا با «$engineName» برای $successCount قصه انجام شد."
+                else "Generated audio with \"$engineName\" for $successCount stories."
+            } else {
+                if (isFa) "موتور «$engineName» پاسخ نداد؛ لطفاً موتور دیگری (مثل Google TTS) را انتخاب کنید."
+                else "Engine \"$engineName\" did not respond; please try another engine (e.g. Google TTS)."
+            }
+            _state.update { it.copy(lastGenerationMessage = msg) }
         }
     }
 
@@ -423,7 +459,8 @@ class SomniaViewModel : ViewModel() {
         nameEn: String,
         sampleFilePath: String? = null,
         sampleSeconds: Int = 10,
-        moodSamples: Map<VoiceMood, String> = emptyMap()
+        moodSamples: Map<VoiceMood, String> = emptyMap(),
+        engine: VoiceEngine = _state.value.selectedVoiceEngine
     ) {
         saveVoiceProfile(
             existingId = null,
@@ -431,7 +468,8 @@ class SomniaViewModel : ViewModel() {
             nameEn = nameEn,
             sampleFilePath = sampleFilePath,
             sampleSeconds = sampleSeconds,
-            moodSamples = moodSamples
+            moodSamples = moodSamples,
+            engine = engine
         )
     }
 
@@ -477,49 +515,110 @@ class SomniaViewModel : ViewModel() {
         }
     }
 
-    fun regenerateStoryCovers(storyId: String) {
+    fun regenerateStoryCovers(
+        storyId: String,
+        engine: CoverEngine = _state.value.selectedCoverEngine
+    ) {
         val somniaStorage = storage ?: return
         if (storyId in _state.value.generatingStoryIds) return
-        _state.update { it.copy(generatingStoryIds = it.generatingStoryIds + storyId) }
+        updateAndPersist {
+            it.copy(
+                selectedCoverEngine = engine,
+                lastGenerationMessage = null,
+                generatingStoryIds = it.generatingStoryIds + storyId
+            )
+        }
 
         viewModelScope.launch {
             try {
                 val variationSeed = (System.currentTimeMillis() and 0x7fff).toInt()
-                generateSceneCoversInternal(somniaStorage, storyId, forceRegenerate = true, variationSeed = variationSeed)
-            } finally {
-                _state.update { it.copy(generatingStoryIds = it.generatingStoryIds - storyId) }
-            }
-        }
-    }
-
-    fun regenerateStoryVoice(storyId: String, targetVoiceIds: List<String> = emptyList()) {
-        val somniaStorage = storage ?: return
-        if (storyId in _state.value.generatingStoryIds) return
-        _state.update { it.copy(generatingStoryIds = it.generatingStoryIds + storyId) }
-
-        viewModelScope.launch {
-            try {
-                generateStoryVoicesInternal(
+                val ok = generateSceneCoversInternal(
                     somniaStorage = somniaStorage,
                     storyId = storyId,
                     forceRegenerate = true,
-                    targetVoiceIds = targetVoiceIds
+                    variationSeed = variationSeed,
+                    engine = engine
                 )
+                val isFa = _state.value.uiLanguage == StoryLanguage.FA
+                val engineName = engine.displayName(_state.value.uiLanguage)
+                val msg = if (ok) {
+                    if (isFa) "تصاویر صحنه‌ها با «$engineName» ساخته شد."
+                    else "Scene covers generated with \"$engineName\"."
+                } else {
+                    if (isFa) "موتور «$engineName» خطا داد یا سهمیه سرور تمام شده است؛ موتور دیگری را انتخاب کنید."
+                    else "Engine \"$engineName\" failed or is rate-limited; please select another engine."
+                }
+                _state.update { it.copy(lastGenerationMessage = msg) }
             } finally {
                 _state.update { it.copy(generatingStoryIds = it.generatingStoryIds - storyId) }
             }
         }
     }
 
-    fun generateStoryAssets(storyId: String) {
+    fun regenerateStoryVoice(
+        storyId: String,
+        targetVoiceIds: List<String> = emptyList(),
+        engine: VoiceEngine = _state.value.selectedVoiceEngine
+    ) {
+        val somniaStorage = storage ?: return
+        if (storyId in _state.value.generatingStoryIds) return
+        updateAndPersist {
+            it.copy(
+                selectedVoiceEngine = engine,
+                lastGenerationMessage = null,
+                generatingStoryIds = it.generatingStoryIds + storyId
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val ok = generateStoryVoicesInternal(
+                    somniaStorage = somniaStorage,
+                    storyId = storyId,
+                    forceRegenerate = true,
+                    targetVoiceIds = targetVoiceIds,
+                    engine = engine
+                )
+                val isFa = _state.value.uiLanguage == StoryLanguage.FA
+                val engineName = engine.displayName(_state.value.uiLanguage)
+                val msg = if (ok) {
+                    if (isFa) "صدای قصه با موتور «$engineName» ساخته شد."
+                    else "Story audio generated with \"$engineName\"."
+                } else {
+                    if (isFa) "موتور «$engineName» پاسخ نداد (احتمالاً محدودیت GPU ابری)؛ موتور دیگری را امتحان کنید."
+                    else "Engine \"$engineName\" did not respond (cloud quota/network); please try another engine."
+                }
+                _state.update { it.copy(lastGenerationMessage = msg) }
+            } finally {
+                _state.update { it.copy(generatingStoryIds = it.generatingStoryIds - storyId) }
+            }
+        }
+    }
+
+    fun generateStoryAssets(
+        storyId: String,
+        voiceEngine: VoiceEngine = _state.value.selectedVoiceEngine,
+        coverEngine: CoverEngine = _state.value.selectedCoverEngine
+    ) {
         val somniaStorage = storage ?: return
         if (storyId in _state.value.generatingStoryIds) return
         _state.update { it.copy(generatingStoryIds = it.generatingStoryIds + storyId) }
 
         viewModelScope.launch {
             try {
-                generateSceneCoversInternal(somniaStorage, storyId, forceRegenerate = false, variationSeed = 0)
-                generateStoryVoicesInternal(somniaStorage, storyId, forceRegenerate = false)
+                generateSceneCoversInternal(
+                    somniaStorage = somniaStorage,
+                    storyId = storyId,
+                    forceRegenerate = false,
+                    variationSeed = 0,
+                    engine = coverEngine
+                )
+                generateStoryVoicesInternal(
+                    somniaStorage = somniaStorage,
+                    storyId = storyId,
+                    forceRegenerate = false,
+                    engine = voiceEngine
+                )
             } finally {
                 _state.update { it.copy(generatingStoryIds = it.generatingStoryIds - storyId) }
             }
@@ -530,9 +629,10 @@ class SomniaViewModel : ViewModel() {
         somniaStorage: SomniaStorage,
         storyId: String,
         forceRegenerate: Boolean,
-        targetVoiceIds: List<String> = emptyList()
-    ) {
-        val latestStory = _state.value.stories.find { it.id == storyId } ?: return
+        targetVoiceIds: List<String> = emptyList(),
+        engine: VoiceEngine = _state.value.selectedVoiceEngine
+    ): Boolean {
+        val latestStory = _state.value.stories.find { it.id == storyId } ?: return false
         val voicesMap = _state.value.voices.associateBy { it.id }
         val refText = if (latestStory.language == StoryLanguage.FA) {
             SomniaCloudGenerator.DEFAULT_REF_TEXT_FA
@@ -541,15 +641,20 @@ class SomniaViewModel : ViewModel() {
         }
 
         val voiceIdsToSynthesize = targetVoiceIds.ifEmpty { latestStory.enabledVoiceIds }
+        var anySuccess = false
 
         for (voiceId in voiceIdsToSynthesize) {
             val existingPath = latestStory.audioPathsByVoice[voiceId]
-            if (!forceRegenerate && existingPath != null && File(existingPath).exists()) continue
+            if (!forceRegenerate && existingPath != null && File(existingPath).exists()) {
+                anySuccess = true
+                continue
+            }
 
             val voiceProfile = voicesMap[voiceId]
             val sampleFile = voiceProfile?.sampleFilePath?.let { File(it) }?.takeIf { it.exists() }
             val stamp = if (forceRegenerate) "_${System.currentTimeMillis() and 0xffff}" else ""
-            val destAudio = File(somniaStorage.audioDir, "${latestStory.id}_${voiceId}${stamp}.wav")
+            val ext = if (engine == VoiceEngine.GOOGLE_TTS) "mp3" else "wav"
+            val destAudio = File(somniaStorage.audioDir, "${latestStory.id}_${voiceId}${stamp}.$ext")
             val isFemale = voiceId.contains("mom") || voiceId.contains("grandma") ||
                 voiceProfile?.nameFa?.contains("مامان") == true ||
                 voiceProfile?.nameFa?.contains("مادر") == true
@@ -560,9 +665,11 @@ class SomniaViewModel : ViewModel() {
                 voiceSampleFile = sampleFile,
                 refText = refText,
                 destAudioFile = destAudio,
-                isFemaleVoice = isFemale
+                isFemaleVoice = isFemale,
+                engine = engine
             )
             if (audioOk) {
+                anySuccess = true
                 if (forceRegenerate && existingPath != null && existingPath != destAudio.absolutePath) {
                     runCatching { File(existingPath).delete() }
                 }
@@ -581,23 +688,29 @@ class SomniaViewModel : ViewModel() {
                 }
             }
         }
+        return anySuccess
     }
 
     private suspend fun generateSceneCoversInternal(
         somniaStorage: SomniaStorage,
         storyId: String,
         forceRegenerate: Boolean,
-        variationSeed: Int
-    ) {
-        val story = _state.value.stories.find { it.id == storyId } ?: return
+        variationSeed: Int,
+        engine: CoverEngine = _state.value.selectedCoverEngine
+    ): Boolean {
+        val story = _state.value.stories.find { it.id == storyId } ?: return false
         val scenesToProcess = story.scenes.ifEmpty {
             buildStoryScenes(story.title, story.text, story.illustration.motif)
         }
         val stamp = if (forceRegenerate) "_v$variationSeed" else ""
+        var anySuccess = false
 
         for (scene in scenesToProcess) {
             val currentPath = scene.localImagePath
-            if (!forceRegenerate && currentPath != null && File(currentPath).exists()) continue
+            if (!forceRegenerate && currentPath != null && File(currentPath).exists()) {
+                anySuccess = true
+                continue
+            }
 
             val coverFile = File(somniaStorage.coversDir, "cover_${story.id}_s${scene.index}$stamp.jpg")
             val ok = cloudGenerator.generateCoverImage(
@@ -606,9 +719,11 @@ class SomniaViewModel : ViewModel() {
                 variationSeed = variationSeed + scene.index * 37,
                 motif = scene.motif,
                 sceneIndex = scene.index,
-                totalScenes = scenesToProcess.size
+                totalScenes = scenesToProcess.size,
+                engine = engine
             )
             if (ok) {
+                anySuccess = true
                 updateStoryById(storyId) { s ->
                     val updatedScenes = s.scenes.map { sc ->
                         if (sc.index == scene.index) sc.copy(localImagePath = coverFile.absolutePath) else sc
@@ -621,6 +736,7 @@ class SomniaViewModel : ViewModel() {
                 }
             }
         }
+        return anySuccess
     }
 
     private fun updateStoryById(storyId: String, transform: (Story) -> Story) {

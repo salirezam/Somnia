@@ -5,6 +5,83 @@ enum class StoryLanguage(val code: String, val labelFa: String, val labelEn: Str
     EN("en", "انگلیسی", "English")
 }
 
+enum class VoiceEngine(
+    val key: String,
+    val labelFa: String,
+    val labelEn: String,
+    val descFa: String,
+    val descEn: String
+) {
+    OMNIVOICE(
+        key = "omnivoice",
+        labelFa = "OmniVoice (شبیه‌سازی صدای نمونه)",
+        labelEn = "OmniVoice (Voice Cloning)",
+        descFa = "شبیه‌سازی لحن و صدای نمونه ضبط‌شده با مدل ابری OmniVoice",
+        descEn = "Zero-shot voice cloning on Hugging Face OmniVoice Space"
+    ),
+    GOOGLE_TTS(
+        key = "google_tts",
+        labelFa = "گوینده ابری گوگل (Google TTS)",
+        labelEn = "Google Neural TTS (Fast Cloud)",
+        descFa = "تولید سریع و پایدار صدای قصه‌گو بدون نوبت GPU",
+        descEn = "Fast, reliable neural speech synthesis without GPU queue"
+    ),
+    LOCAL_SAMPLE(
+        key = "local_sample",
+        labelFa = "نمونه ضبط‌شده / لالایی آفلاین",
+        labelEn = "Recorded Sample / Offline Lullaby",
+        descFa = "استفاده مستقیم از فایل ضبط‌شده یا لالایی آرام آفلاین",
+        descEn = "Uses your recorded clip directly or offline calm lullaby"
+    );
+
+    fun displayName(lang: StoryLanguage): String =
+        if (lang == StoryLanguage.FA) labelFa else labelEn
+
+    fun description(lang: StoryLanguage): String =
+        if (lang == StoryLanguage.FA) descFa else descEn
+
+    companion object {
+        fun fromKey(key: String): VoiceEngine =
+            entries.find { it.key.equals(key, ignoreCase = true) || it.name.equals(key, ignoreCase = true) }
+                ?: OMNIVOICE
+    }
+}
+
+enum class CoverEngine(
+    val key: String,
+    val labelFa: String,
+    val labelEn: String,
+    val descFa: String,
+    val descEn: String
+) {
+    SOMNIA_CARTOON(
+        key = "somnia_cartoon",
+        labelFa = "تصویرساز کارتونی سومنیا (آفلاین و سریع)",
+        labelEn = "Somnia Storybook Studio (Fast Offline)",
+        descFa = "ساخت فوری تصاویر کارتونی ۴ صحنه‌ای روی گوشی",
+        descEn = "Instant on-device 4-scene bedtime cartoon illustrator"
+    ),
+    POLLINATIONS_AI(
+        key = "pollinations_ai",
+        labelFa = "هوش مصنوعی ابری (Pollinations AI)",
+        labelEn = "Pollinations Cloud AI (Flux)",
+        descFa = "ساخت تصویر ابری با مدل Flux (نیازمند سهمیه آزاد سرور)",
+        descEn = "Cloud AI image generation via Pollinations Flux endpoint"
+    );
+
+    fun displayName(lang: StoryLanguage): String =
+        if (lang == StoryLanguage.FA) labelFa else labelEn
+
+    fun description(lang: StoryLanguage): String =
+        if (lang == StoryLanguage.FA) descFa else descEn
+
+    companion object {
+        fun fromKey(key: String): CoverEngine =
+            entries.find { it.key.equals(key, ignoreCase = true) || it.name.equals(key, ignoreCase = true) }
+                ?: SOMNIA_CARTOON
+    }
+}
+
 enum class VoiceMood(
     val key: String,
     val labelFa: String,

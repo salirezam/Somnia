@@ -72,9 +72,11 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.salirezam.somnia.audio.VoiceRecorderController
 import com.salirezam.somnia.data.SomniaStorage
+import com.salirezam.somnia.model.CoverEngine
 import com.salirezam.somnia.model.Playlist
 import com.salirezam.somnia.model.Story
 import com.salirezam.somnia.model.StoryLanguage
+import com.salirezam.somnia.model.VoiceEngine
 import com.salirezam.somnia.model.VoiceMood
 import com.salirezam.somnia.model.VoiceProfile
 import com.salirezam.somnia.model.formatSeconds
@@ -141,6 +143,26 @@ fun SomniaApp(
                     onCycleTheme = viewModel::cycleThemeMode
                 )
 
+                val genMsg = state.lastGenerationMessage
+                if (genMsg != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(1.dp, colors.accent.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                            .background(colors.surface)
+                            .clickable { viewModel.clearGenerationMessage() }
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = genMsg,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.accent
+                        )
+                    }
+                }
+
                 when (state.currentTab) {
                     SomniaTab.STORIES -> StoriesScreen(
                         stories = state.stories,
@@ -195,16 +217,22 @@ fun SomniaApp(
                     isGenerating = activeStory.id in state.generatingStoryIds,
                     elapsedSeconds = state.elapsedSeconds,
                     sleepTimerMinutes = state.sleepTimerMinutes,
+                    selectedVoiceEngine = state.selectedVoiceEngine,
+                    selectedCoverEngine = state.selectedCoverEngine,
+                    lastGenerationMessage = state.lastGenerationMessage,
+                    onClearGenerationMessage = viewModel::clearGenerationMessage,
                     onClose = { viewModel.openPlayerSheet(false) },
                     onPlayPause = viewModel::togglePlayPause,
                     onSeekBy = viewModel::seekBySeconds,
                     onSeekFraction = viewModel::seekToFraction,
                     onCycleSleepTimer = viewModel::cycleSleepTimer,
                     onSelectVoice = viewModel::selectActiveVoice,
-                    onRegenerateVoice = { voiceIds ->
-                        viewModel.regenerateStoryVoice(activeStory.id, voiceIds)
+                    onRegenerateVoice = { voiceIds, engine ->
+                        viewModel.regenerateStoryVoice(activeStory.id, voiceIds, engine)
                     },
-                    onRegenerateCovers = { viewModel.regenerateStoryCovers(activeStory.id) }
+                    onRegenerateCovers = { engine ->
+                        viewModel.regenerateStoryCovers(activeStory.id, engine)
+                    }
                 )
             }
         }
@@ -219,6 +247,8 @@ fun SomniaApp(
                 AddStorySheet(
                     uiLanguage = state.uiLanguage,
                     voices = state.voices,
+                    selectedVoiceEngine = state.selectedVoiceEngine,
+                    selectedCoverEngine = state.selectedCoverEngine,
                     onDismiss = { viewModel.openAddStory(false) },
                     onSave = viewModel::addStory
                 )
@@ -236,6 +266,7 @@ fun SomniaApp(
                     uiLanguage = state.uiLanguage,
                     editingVoice = state.editingVoice,
                     canDelete = state.voices.size > 1,
+                    selectedVoiceEngine = state.selectedVoiceEngine,
                     storage = storage,
                     voiceRecorder = voiceRecorder,
                     onDismiss = { viewModel.openRecordVoice(false) },
@@ -743,14 +774,18 @@ private fun NowPlayingSheet(
     isGenerating: Boolean,
     elapsedSeconds: Int,
     sleepTimerMinutes: Int?,
+    selectedVoiceEngine: VoiceEngine,
+    selectedCoverEngine: CoverEngine,
+    lastGenerationMessage: String?,
+    onClearGenerationMessage: () -> Unit,
     onClose: () -> Unit,
     onPlayPause: () -> Unit,
     onSeekBy: (Int) -> Unit,
     onSeekFraction: (Float) -> Unit,
     onCycleSleepTimer: () -> Unit,
     onSelectVoice: (String) -> Unit,
-    onRegenerateVoice: (List<String>) -> Unit,
-    onRegenerateCovers: () -> Unit
+    onRegenerateVoice: (List<String>, VoiceEngine) -> Unit,
+    onRegenerateCovers: (CoverEngine) -> Unit
 ) {
     val colors = LocalSomniaColors.current
     val isFa = uiLanguage == StoryLanguage.FA
@@ -766,6 +801,12 @@ private fun NowPlayingSheet(
     var confirmTarget by remember { mutableStateOf<RegenerateConfirmTarget?>(null) }
     var selectedRegenVoiceIds by remember(activeVoiceId) {
         mutableStateOf(setOf(activeVoiceId))
+    }
+    var chosenVoiceEngine by remember(selectedVoiceEngine) {
+        mutableStateOf(selectedVoiceEngine)
+    }
+    var chosenCoverEngine by remember(selectedCoverEngine) {
+        mutableStateOf(selectedCoverEngine)
     }
 
     Column(
@@ -795,7 +836,7 @@ private fun NowPlayingSheet(
                     DropdownMenuItem(
                         text = {
                             Text(
-                                text = if (isFa) "ساخت مجدد تصاویر صحنه‌ها" else "Regenerate scene covers",
+                                text = if (isFa) "ساخت مجدد تصاویر صحنه‌ها..." else "Regenerate scene covers...",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.textPrimary
                             )
@@ -803,13 +844,14 @@ private fun NowPlayingSheet(
                         enabled = !isGenerating,
                         onClick = {
                             isOptionsMenuOpen = false
+                            chosenCoverEngine = selectedCoverEngine
                             confirmTarget = RegenerateConfirmTarget.COVERS
                         }
                     )
                     DropdownMenuItem(
                         text = {
                             Text(
-                                text = if (isFa) "ساخت مجدد صدای قصه (OmniVoice)" else "Regenerate voice audio (OmniVoice)",
+                                text = if (isFa) "ساخت مجدد صدای قصه..." else "Regenerate voice audio...",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.textPrimary
                             )
@@ -818,6 +860,7 @@ private fun NowPlayingSheet(
                         onClick = {
                             isOptionsMenuOpen = false
                             selectedRegenVoiceIds = setOf(activeVoiceId)
+                            chosenVoiceEngine = selectedVoiceEngine
                             confirmTarget = RegenerateConfirmTarget.VOICE
                         }
                     )
@@ -993,6 +1036,15 @@ private fun NowPlayingSheet(
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.accent
             )
+        } else if (lastGenerationMessage != null) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = lastGenerationMessage,
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.accent,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.clickable { onClearGenerationMessage() }
+            )
         }
 
         Spacer(modifier = Modifier.height(24.dp))
@@ -1002,9 +1054,9 @@ private fun NowPlayingSheet(
     if (pendingTarget != null) {
         val dialogTitle = when (pendingTarget) {
             RegenerateConfirmTarget.COVERS ->
-                if (isFa) "ساخت مجدد تصاویر صحنه‌ها؟" else "Regenerate scene covers?"
+                if (isFa) "انتخاب موتور تصویرسازی صحنه‌ها" else "Choose cover illustration engine"
             RegenerateConfirmTarget.VOICE ->
-                if (isFa) "ساخت مجدد صدای قصه؟" else "Regenerate voice audio?"
+                if (isFa) "انتخاب موتور و صدا برای ساخت مجدد" else "Choose voice engine & narrators"
         }
 
         AlertDialog(
@@ -1019,18 +1071,99 @@ private fun NowPlayingSheet(
             },
             text = {
                 if (pendingTarget == RegenerateConfirmTarget.COVERS) {
-                    Text(
-                        text = if (isFa) {
-                            "تصاویر فعلی صحنه‌های این قصه با تصاویر کارتونی جدید جایگزین می‌شوند. آیا ادامه می‌دهید؟"
-                        } else {
-                            "This will replace the current scene illustrations for this story with newly generated cartoon covers. Continue?"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textSecondary
-                    )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = if (isFa) {
+                                "کدام موتور برای ساخت تصاویر ۴ صحنه این قصه استفاده شود؟"
+                            } else {
+                                "Select which engine to use to generate the 4 scene covers:"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textSecondary
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        HorizontalDivider(color = colors.divider, thickness = 1.dp)
+
+                        CoverEngine.entries.forEach { engine ->
+                            val isSelected = engine == chosenCoverEngine
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { chosenCoverEngine = engine }
+                                    .padding(vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = engine.displayName(uiLanguage),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = if (isSelected) colors.accent else colors.textPrimary
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = engine.description(uiLanguage),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isSelected) colors.accent else colors.divider)
+                                )
+                            }
+                            HorizontalDivider(color = colors.divider, thickness = 1.dp)
+                        }
+                    }
                 } else {
                     val candidateVoices = voices.filter { it.id in story.enabledVoiceIds }.ifEmpty { voices }
                     Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = if (isFa) "۱. موتور تولید صدا:" else "1. Voice generation engine:",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textSecondary
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        HorizontalDivider(color = colors.divider, thickness = 1.dp)
+
+                        VoiceEngine.entries.forEach { engine ->
+                            val isSelected = engine == chosenVoiceEngine
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { chosenVoiceEngine = engine }
+                                    .padding(vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = engine.displayName(uiLanguage),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = if (isSelected) colors.accent else colors.textPrimary
+                                    )
+                                    Text(
+                                        text = engine.description(uiLanguage),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isSelected) colors.accent else colors.divider)
+                                )
+                            }
+                            HorizontalDivider(color = colors.divider, thickness = 1.dp)
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1038,9 +1171,9 @@ private fun NowPlayingSheet(
                         ) {
                             Text(
                                 text = if (isFa) {
-                                    "کدام صدا دوباره با OmniVoice ساخته شود؟"
+                                    "۲. کدام صدا ساخته شود؟"
                                 } else {
-                                    "Which voice(s) should be regenerated?"
+                                    "2. Which voice(s) to generate?"
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.textSecondary,
@@ -1069,7 +1202,7 @@ private fun NowPlayingSheet(
                                 }
                             }
                         }
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
                         HorizontalDivider(color = colors.divider, thickness = 1.dp)
 
                         candidateVoices.forEach { voice ->
@@ -1084,7 +1217,7 @@ private fun NowPlayingSheet(
                                             selectedRegenVoiceIds + voice.id
                                         }
                                     }
-                                    .padding(vertical = 12.dp),
+                                    .padding(vertical = 10.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1107,14 +1240,14 @@ private fun NowPlayingSheet(
             },
             confirmButton = {
                 QuietPillButton(
-                    text = if (isFa) "بله، ساخته شود" else "Yes, regenerate",
+                    text = if (isFa) "بله، ساخته شود" else "Yes, generate",
                     onClick = {
                         val action = pendingTarget
                         val chosenIds = voices.map { it.id }.filter { it in selectedRegenVoiceIds }
                         confirmTarget = null
                         when (action) {
-                            RegenerateConfirmTarget.COVERS -> onRegenerateCovers()
-                            RegenerateConfirmTarget.VOICE -> onRegenerateVoice(chosenIds)
+                            RegenerateConfirmTarget.COVERS -> onRegenerateCovers(chosenCoverEngine)
+                            RegenerateConfirmTarget.VOICE -> onRegenerateVoice(chosenIds, chosenVoiceEngine)
                         }
                     }
                 )
@@ -1154,8 +1287,10 @@ private fun NowPlayingSheet(
 private fun AddStorySheet(
     uiLanguage: StoryLanguage,
     voices: List<VoiceProfile>,
+    selectedVoiceEngine: VoiceEngine,
+    selectedCoverEngine: CoverEngine,
     onDismiss: () -> Unit,
-    onSave: (String, String, StoryLanguage, List<String>) -> Unit
+    onSave: (String, String, StoryLanguage, List<String>, VoiceEngine, CoverEngine) -> Unit
 ) {
     val colors = LocalSomniaColors.current
     val isFa = uiLanguage == StoryLanguage.FA
@@ -1163,6 +1298,8 @@ private fun AddStorySheet(
     var text by remember { mutableStateOf("") }
     var storyLang by remember { mutableStateOf(uiLanguage) }
     var enabledVoiceIds by remember { mutableStateOf(voices.map { it.id }.toSet()) }
+    var voiceEngine by remember(selectedVoiceEngine) { mutableStateOf(selectedVoiceEngine) }
+    var coverEngine by remember(selectedCoverEngine) { mutableStateOf(selectedCoverEngine) }
 
     Column(
         modifier = Modifier
@@ -1213,7 +1350,47 @@ private fun AddStorySheet(
             )
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (isFa) "موتور صدا" else "Voice engine",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary
+            )
+            QuietPillButton(
+                text = voiceEngine.displayName(uiLanguage),
+                onClick = {
+                    val all = VoiceEngine.entries
+                    voiceEngine = all[(voiceEngine.ordinal + 1) % all.size]
+                }
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (isFa) "موتور تصویر" else "Cover engine",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary
+            )
+            QuietPillButton(
+                text = coverEngine.displayName(uiLanguage),
+                onClick = {
+                    val all = CoverEngine.entries
+                    coverEngine = all[(coverEngine.ordinal + 1) % all.size]
+                }
+            )
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
         Text(
             text = if (isFa) {
                 "صداهای فعال (همه به‌طور پیش‌فرض فعال‌اند؛ برای رد کردن لمس کنید)"
@@ -1283,7 +1460,7 @@ private fun AddStorySheet(
                 text = if (isFa) "ذخیره قصه و ساخت تصویر" else "Save story & cover",
                 onClick = {
                     val orderedIds = voices.map { it.id }.filter { it in enabledVoiceIds }
-                    onSave(title, text, storyLang, orderedIds)
+                    onSave(title, text, storyLang, orderedIds, voiceEngine, coverEngine)
                 }
             )
         }
@@ -1362,10 +1539,11 @@ private fun RecordVoiceSheet(
     uiLanguage: StoryLanguage,
     editingVoice: VoiceProfile?,
     canDelete: Boolean,
+    selectedVoiceEngine: VoiceEngine,
     storage: SomniaStorage?,
     voiceRecorder: VoiceRecorderController?,
     onDismiss: () -> Unit,
-    onSaveVoice: (String?, String, String, String?, Int, Map<VoiceMood, String>) -> Unit,
+    onSaveVoice: (String?, String, String, String?, Int, Map<VoiceMood, String>, VoiceEngine) -> Unit,
     onDeleteVoice: (String) -> Unit
 ) {
     val colors = LocalSomniaColors.current
@@ -1374,6 +1552,7 @@ private fun RecordVoiceSheet(
         mutableStateOf(editingVoice?.displayName(uiLanguage) ?: "")
     }
     var selectedMood by remember { mutableStateOf(VoiceMood.CALM) }
+    var voiceEngine by remember(selectedVoiceEngine) { mutableStateOf(selectedVoiceEngine) }
     var isRecording by remember { mutableStateOf(false) }
     var isPreviewPlaying by remember(selectedMood) { mutableStateOf(false) }
     var recordingSeconds by remember { mutableIntStateOf(0) }
@@ -1632,7 +1811,27 @@ private fun RecordVoiceSheet(
             }
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(14.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (isFa) "موتور ساخت صدای قصه‌ها:" else "Story generation engine:",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary
+            )
+            QuietPillButton(
+                text = voiceEngine.displayName(uiLanguage),
+                onClick = {
+                    val all = VoiceEngine.entries
+                    voiceEngine = all[(voiceEngine.ordinal + 1) % all.size]
+                }
+            )
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1663,7 +1862,8 @@ private fun RecordVoiceSheet(
                                 name,
                                 recordedFilePath,
                                 recordedDurationSec,
-                                moodSamples
+                                moodSamples,
+                                voiceEngine
                             )
                         }
                     }
@@ -1711,7 +1911,8 @@ private fun RecordVoiceSheet(
                     name,
                     recordedFilePath,
                     recordedDurationSec,
-                    moodSamples
+                    moodSamples,
+                    voiceEngine
                 )
             },
             onDismiss = { confirmSaveEdit = false }

@@ -12,8 +12,10 @@ import android.graphics.Shader
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import com.salirezam.somnia.model.CoverEngine
 import com.salirezam.somnia.model.IllustrationMotif
 import com.salirezam.somnia.model.StoryLanguage
+import com.salirezam.somnia.model.VoiceEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -42,17 +44,53 @@ class SomniaCloudGenerator(
         variationSeed: Int = 0,
         motif: IllustrationMotif = IllustrationMotif.SLEEPING_FOX,
         sceneIndex: Int = 0,
-        totalScenes: Int = 4
+        totalScenes: Int = 4,
+        engine: CoverEngine = CoverEngine.SOMNIA_CARTOON
     ): Boolean = withContext(Dispatchers.IO) {
         try {
-            renderStorybookCartoonBitmap(
-                prompt = prompt,
-                motif = motif,
-                sceneIndex = sceneIndex,
-                totalScenes = totalScenes,
-                variationSeed = variationSeed,
-                destFile = destFile
-            )
+            when (engine) {
+                CoverEngine.SOMNIA_CARTOON -> renderStorybookCartoonBitmap(
+                    prompt = prompt,
+                    motif = motif,
+                    sceneIndex = sceneIndex,
+                    totalScenes = totalScenes,
+                    variationSeed = variationSeed,
+                    destFile = destFile
+                )
+                CoverEngine.POLLINATIONS_AI -> tryPollinationsCover(
+                    prompt = prompt,
+                    destFile = destFile,
+                    variationSeed = variationSeed + sceneIndex * 101
+                )
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun tryPollinationsCover(
+        prompt: String,
+        destFile: File,
+        variationSeed: Int
+    ): Boolean {
+        return try {
+            val encoded = URLEncoder.encode(prompt, "UTF-8")
+            val seed = ((prompt.hashCode() and 0x7fffffff) + variationSeed).coerceAtLeast(1)
+            val url = URL("https://image.pollinations.ai/prompt/$encoded?width=768&height=768&nologo=true&seed=$seed")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 20_000
+                readTimeout = 35_000
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "Mozilla/5.0")
+            }
+            if (conn.responseCode in 200..299) {
+                conn.inputStream.use { input ->
+                    destFile.outputStream().use { output -> input.copyTo(output) }
+                }
+                destFile.exists() && destFile.length() > 1024
+            } else {
+                false
+            }
         } catch (_: Exception) {
             false
         }
@@ -245,36 +283,36 @@ class SomniaCloudGenerator(
         voiceSampleFile: File?,
         refText: String,
         destAudioFile: File,
-        isFemaleVoice: Boolean = false
+        isFemaleVoice: Boolean = false,
+        engine: VoiceEngine = VoiceEngine.OMNIVOICE
     ): Boolean = withContext(Dispatchers.IO) {
-        // 1. Try OmniVoice Cloud Space (with automatic .m4a/.mp3 -> .wav conversion for voice samples)
-        val omniOk = tryOmniVoiceCloud(
-            storyText = storyText,
-            language = language,
-            voiceSampleFile = voiceSampleFile,
-            refText = refText,
-            destAudioFile = destAudioFile,
-            isFemaleVoice = isFemaleVoice
-        )
-        if (omniOk) return@withContext true
+        when (engine) {
+            VoiceEngine.OMNIVOICE -> tryOmniVoiceCloud(
+                storyText = storyText,
+                language = language,
+                voiceSampleFile = voiceSampleFile,
+                refText = refText,
+                destAudioFile = destAudioFile,
+                isFemaleVoice = isFemaleVoice
+            )
 
-        // 2. Fallback to Google Translate TTS HTTP stream so story audio is always synthesized
-        val googleTtsOk = tryGoogleTranslateTts(
-            storyText = storyText,
-            language = language,
-            destAudioFile = destAudioFile
-        )
-        if (googleTtsOk) return@withContext true
+            VoiceEngine.GOOGLE_TTS -> tryGoogleTranslateTts(
+                storyText = storyText,
+                language = language,
+                destAudioFile = destAudioFile
+            )
 
-        // 3. Offline fallback: if user recorded a sample file, copy it; otherwise write a gentle chime WAV
-        if (voiceSampleFile != null && voiceSampleFile.exists() && voiceSampleFile.length() > 512) {
-            return@withContext runCatching {
-                voiceSampleFile.copyTo(destAudioFile, overwrite = true)
-                destAudioFile.exists() && destAudioFile.length() > 512
-            }.getOrDefault(false)
+            VoiceEngine.LOCAL_SAMPLE -> {
+                if (voiceSampleFile != null && voiceSampleFile.exists() && voiceSampleFile.length() > 512) {
+                    runCatching {
+                        voiceSampleFile.copyTo(destAudioFile, overwrite = true)
+                        destAudioFile.exists() && destAudioFile.length() > 512
+                    }.getOrDefault(false)
+                } else {
+                    writeCalmLullabyWav(destAudioFile, durationSeconds = 12)
+                }
+            }
         }
-
-        writeCalmLullabyWav(destAudioFile, durationSeconds = 12)
     }
 
     private fun tryOmniVoiceCloud(
