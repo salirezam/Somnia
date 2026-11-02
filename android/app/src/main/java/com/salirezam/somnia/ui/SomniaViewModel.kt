@@ -334,7 +334,7 @@ class SomniaViewModel : ViewModel() {
                         sampleSeconds = sampleSeconds.coerceAtLeast(1),
                         isReady = true,
                         sampleFilePath = sampleFilePath ?: existing.sampleFilePath,
-                        moodSamples = existing.moodSamples + moodSamples
+                        moodSamples = moodSamples.ifEmpty { existing.moodSamples }
                     )
                 }
             } else {

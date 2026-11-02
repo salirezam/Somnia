@@ -411,6 +411,7 @@ private fun PlaylistsScreen(
     val colors = LocalSomniaColors.current
     val isFa = uiLanguage == StoryLanguage.FA
     var pickerTarget by remember { mutableStateOf<Triple<String, Int, String>?>(null) }
+    var pendingPlaylistVoiceChange by remember { mutableStateOf<Triple<String, Int, String>?>(null) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         LazyColumn(modifier = Modifier.weight(1f)) {
@@ -499,11 +500,33 @@ private fun PlaylistsScreen(
                 selectedVoiceId = activeTarget.third,
                 uiLanguage = uiLanguage,
                 onSelectVoice = { chosenId ->
-                    onSelectEntryVoice(activeTarget.first, activeTarget.second, chosenId)
                     pickerTarget = null
+                    if (chosenId != activeTarget.third) {
+                        pendingPlaylistVoiceChange = Triple(activeTarget.first, activeTarget.second, chosenId)
+                    }
                 }
             )
         }
+    }
+
+    val confirmChange = pendingPlaylistVoiceChange
+    if (confirmChange != null) {
+        val chosenVoiceName = resolveVoiceName(confirmChange.third)
+        SomniaConfirmDialog(
+            title = if (isFa) "تغییر صدای قصه در مجموعه؟" else "Change story voice in playlist?",
+            message = if (isFa) {
+                "صدای این قصه در مجموعه به «$chosenVoiceName» تغییر کند؟"
+            } else {
+                "Change the narrator voice for this playlist entry to \"$chosenVoiceName\"?"
+            },
+            confirmLabel = if (isFa) "بله، تغییر کند" else "Yes, change",
+            cancelLabel = if (isFa) "انصراف" else "Cancel",
+            onConfirm = {
+                onSelectEntryVoice(confirmChange.first, confirmChange.second, confirmChange.third)
+                pendingPlaylistVoiceChange = null
+            },
+            onDismiss = { pendingPlaylistVoiceChange = null }
+        )
     }
 }
 
@@ -518,6 +541,7 @@ private fun VoicesScreen(
 ) {
     val colors = LocalSomniaColors.current
     val isFa = uiLanguage == StoryLanguage.FA
+    var voicePendingDeletion by remember { mutableStateOf<VoiceProfile?>(null) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         HorizontalDivider(color = colors.divider, thickness = 1.dp)
@@ -577,7 +601,7 @@ private fun VoicesScreen(
                         if (voices.size > 1) {
                             QuietPillButton(
                                 text = if (isFa) "حذف" else "Delete",
-                                onClick = { onDeleteVoice(voice.id) }
+                                onClick = { voicePendingDeletion = voice }
                             )
                         }
                         if (voice.isReady) {
@@ -600,6 +624,26 @@ private fun VoicesScreen(
             onClick = onRecordNewVoice
         )
         Spacer(modifier = Modifier.height(12.dp))
+    }
+
+    val targetDelete = voicePendingDeletion
+    if (targetDelete != null) {
+        val vName = targetDelete.displayName(uiLanguage)
+        SomniaConfirmDialog(
+            title = if (isFa) "حذف صدا؟" else "Delete voice?",
+            message = if (isFa) {
+                "آیا از حذف «$vName» و تمام نمونه‌های ضبط‌شده آن مطمئن هستید؟"
+            } else {
+                "Are you sure you want to delete \"$vName\" and all of its recorded samples?"
+            },
+            confirmLabel = if (isFa) "بله، حذف شود" else "Yes, delete",
+            cancelLabel = if (isFa) "انصراف" else "Cancel",
+            onConfirm = {
+                voicePendingDeletion = null
+                onDeleteVoice(targetDelete.id)
+            },
+            onDismiss = { voicePendingDeletion = null }
+        )
     }
 }
 
@@ -1333,6 +1377,9 @@ private fun RecordVoiceSheet(
     var moodSamples by remember(editingVoice?.id) {
         mutableStateOf(editingVoice?.moodSamples ?: emptyMap())
     }
+    var confirmDeleteVoice by remember { mutableStateOf(false) }
+    var confirmSaveEdit by remember { mutableStateOf(false) }
+    var moodPendingClear by remember { mutableStateOf<VoiceMood?>(null) }
     val draftId = remember(editingVoice?.id) {
         editingVoice?.id ?: "voice_${System.currentTimeMillis()}"
     }
@@ -1556,7 +1603,7 @@ private fun RecordVoiceSheet(
                     if (selectedMood != VoiceMood.CALM) {
                         QuietPillButton(
                             text = if (isFa) "پاک کردن" else "Clear",
-                            onClick = { moodSamples = moodSamples - selectedMood }
+                            onClick = { moodPendingClear = selectedMood }
                         )
                     }
                 }
@@ -1570,7 +1617,7 @@ private fun RecordVoiceSheet(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (editingVoice != null && canDelete) {
-                TextButton(onClick = { onDeleteVoice(editingVoice.id) }) {
+                TextButton(onClick = { confirmDeleteVoice = true }) {
                     Text(if (isFa) "حذف صدا" else "Delete voice", color = colors.textSecondary)
                 }
             } else {
@@ -1585,20 +1632,133 @@ private fun RecordVoiceSheet(
                 QuietPillButton(
                     text = if (isFa) "ذخیره صدا" else "Save voice",
                     onClick = {
-                        onSaveVoice(
-                            editingVoice?.id,
-                            name,
-                            name,
-                            recordedFilePath,
-                            recordedDurationSec,
-                            moodSamples
-                        )
+                        if (editingVoice != null) {
+                            confirmSaveEdit = true
+                        } else {
+                            onSaveVoice(
+                                null,
+                                name,
+                                name,
+                                recordedFilePath,
+                                recordedDurationSec,
+                                moodSamples
+                            )
+                        }
                     }
                 )
             }
         }
         Spacer(modifier = Modifier.height(16.dp))
     }
+
+    if (confirmDeleteVoice && editingVoice != null) {
+        val vName = editingVoice.displayName(uiLanguage)
+        SomniaConfirmDialog(
+            title = if (isFa) "حذف صدا؟" else "Delete voice?",
+            message = if (isFa) {
+                "آیا از حذف «$vName» و تمام نمونه‌های ضبط‌شده آن مطمئن هستید؟"
+            } else {
+                "Are you sure you want to delete \"$vName\" and all of its recorded samples?"
+            },
+            confirmLabel = if (isFa) "بله، حذف شود" else "Yes, delete",
+            cancelLabel = if (isFa) "انصراف" else "Cancel",
+            onConfirm = {
+                confirmDeleteVoice = false
+                onDeleteVoice(editingVoice.id)
+            },
+            onDismiss = { confirmDeleteVoice = false }
+        )
+    }
+
+    if (confirmSaveEdit && editingVoice != null) {
+        val vName = name.ifBlank { editingVoice.displayName(uiLanguage) }
+        SomniaConfirmDialog(
+            title = if (isFa) "ذخیره تغییرات صدا؟" else "Save voice changes?",
+            message = if (isFa) {
+                "تغییرات انجام‌شده روی «$vName» ذخیره شود؟"
+            } else {
+                "Apply and save your changes to \"$vName\"?"
+            },
+            confirmLabel = if (isFa) "بله، ذخیره شود" else "Yes, save",
+            cancelLabel = if (isFa) "انصراف" else "Cancel",
+            onConfirm = {
+                confirmSaveEdit = false
+                onSaveVoice(
+                    editingVoice.id,
+                    name,
+                    name,
+                    recordedFilePath,
+                    recordedDurationSec,
+                    moodSamples
+                )
+            },
+            onDismiss = { confirmSaveEdit = false }
+        )
+    }
+
+    val clearMoodTarget = moodPendingClear
+    if (clearMoodTarget != null) {
+        val mName = clearMoodTarget.displayName(uiLanguage)
+        SomniaConfirmDialog(
+            title = if (isFa) "پاک کردن نمونه حالت؟" else "Remove mood clip?",
+            message = if (isFa) {
+                "آیا نمونه ضبط‌شده برای حالت «$mName» پاک شود؟"
+            } else {
+                "Remove the recorded clip for \"$mName\" mood?"
+            },
+            confirmLabel = if (isFa) "بله، پاک شود" else "Yes, remove",
+            cancelLabel = if (isFa) "انصراف" else "Cancel",
+            onConfirm = {
+                moodSamples = moodSamples - clearMoodTarget
+                moodPendingClear = null
+            },
+            onDismiss = { moodPendingClear = null }
+        )
+    }
+}
+
+@Composable
+private fun SomniaConfirmDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    cancelLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalSomniaColors.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surface,
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.textPrimary
+            )
+        },
+        text = {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary
+            )
+        },
+        confirmButton = {
+            QuietPillButton(
+                text = confirmLabel,
+                onClick = onConfirm
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(
+                    text = cancelLabel,
+                    color = colors.textSecondary
+                )
+            }
+        }
+    )
 }
 
 @Composable
