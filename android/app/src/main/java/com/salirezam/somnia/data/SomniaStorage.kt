@@ -231,7 +231,7 @@ class SomniaStorage(private val context: Context) {
             val text = if (wasUpgraded && upgradedBuiltIn != null) upgradedBuiltIn else rawText
 
             val scenesArr = obj.optJSONArray("scenes")
-            val parsedScenes = if (!wasUpgraded && scenesArr != null && scenesArr.length() > 0) {
+            val parsedScenes = if (!wasUpgraded && scenesArr != null && scenesArr.length() >= 4) {
                 (0 until scenesArr.length()).mapNotNull { sIdx ->
                     val sObj = scenesArr.optJSONObject(sIdx) ?: return@mapNotNull null
                     val sMotif = runCatching { IllustrationMotif.valueOf(sObj.optString("motif")) }

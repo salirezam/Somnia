@@ -379,41 +379,52 @@ private fun StoriesScreen(
                     "$minsText $durationUnit  •  $voiceNames"
                 }
 
-                Column(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onStoryClick(story) }
-                        .padding(vertical = 18.dp)
+                        .padding(vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (story.isAudioReady || isCurrent || isGenerating) {
-                            Box(
-                                modifier = Modifier
-                                    .size(9.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (isCurrent || isGenerating) colors.accent
-                                        else colors.accent.copy(alpha = 0.55f)
-                                    )
+                    val coverScene = story.scenes.firstOrNull()
+                    StoryIllustrationArtwork(
+                        motif = coverScene?.motif ?: story.illustration.motif,
+                        size = 52.dp,
+                        cornerRadius = 12.dp,
+                        localImagePath = coverScene?.localImagePath ?: story.illustration.localImagePath
+                    )
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (story.isAudioReady || isCurrent || isGenerating) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (isCurrent || isGenerating) colors.accent
+                                            else colors.accent.copy(alpha = 0.55f)
+                                        )
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                            }
+                            Text(
+                                text = story.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.textPrimary,
+                                modifier = Modifier.weight(1f)
                             )
-                            Spacer(modifier = Modifier.width(10.dp))
                         }
+                        Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = story.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.textPrimary,
-                            modifier = Modifier.weight(1f)
+                            text = metaLine,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (isGenerating) colors.accent else colors.textSecondary
                         )
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = metaLine,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (isGenerating) colors.accent else colors.textSecondary
-                    )
                 }
                 HorizontalDivider(color = colors.divider, thickness = 1.dp)
             }
@@ -895,7 +906,7 @@ private fun NowPlayingSheet(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(220.dp)
+                    .height(210.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(colors.background.copy(alpha = 0.55f))
                     .clickable { showStoryText = false }
@@ -910,11 +921,46 @@ private fun NowPlayingSheet(
         } else {
             StoryIllustrationArtwork(
                 motif = currentScene.motif,
-                size = 220.dp,
+                size = 210.dp,
                 cornerRadius = 36.dp,
-                localImagePath = currentScene.localImagePath ?: story.illustration.localImagePath,
+                localImagePath = currentScene.localImagePath
+                    ?: if (currentScene.index == 0) story.illustration.localImagePath else null,
                 modifier = Modifier.clickable { showStoryText = true }
             )
+        }
+
+        if (story.scenes.size > 1) {
+            Spacer(modifier = Modifier.height(10.dp))
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    story.scenes.forEach { scene ->
+                        val isActiveScene = scene.index == currentScene.index
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(
+                                    width = if (isActiveScene) 2.dp else 1.dp,
+                                    color = if (isActiveScene) colors.accent else colors.divider,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                .clickable {
+                                    val targetFrac = (scene.index.toFloat() + 0.05f) / story.scenes.size.toFloat()
+                                    onSeekFraction(targetFrac.coerceIn(0f, 0.99f))
+                                }
+                        ) {
+                            StoryIllustrationArtwork(
+                                motif = scene.motif,
+                                size = 46.dp,
+                                cornerRadius = 12.dp,
+                                localImagePath = scene.localImagePath
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(8.dp))

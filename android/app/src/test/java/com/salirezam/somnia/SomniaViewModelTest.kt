@@ -108,18 +108,24 @@ class SomniaViewModelTest {
     @Test
     fun storyBuildsMultipleCartoonScenesAndSelectsCoverByPlaybackProgress() {
         val vm = SomniaViewModel()
-        val story = vm.state.value.stories.first()
-        assertTrue(story.scenes.size >= 3)
-        story.scenes.forEach { scene ->
-            assertTrue(scene.prompt.contains(STORYBOOK_CARTOON_STYLE))
+        vm.state.value.stories.forEach { st ->
+            assertEquals(4, st.scenes.size)
+            st.scenes.forEachIndexed { idx, scene ->
+                assertEquals(idx, scene.index)
+                assertTrue(scene.prompt.contains(STORYBOOK_CARTOON_STYLE))
+                assertTrue(scene.prompt.contains("Scene ${idx + 1} of 4"))
+            }
         }
 
+        val story = vm.state.value.stories.first()
         val startScene = story.sceneAtFraction(0.0f)
-        val midScene = story.sceneAtFraction(0.55f)
+        val secondScene = story.sceneAtFraction(0.30f)
+        val thirdScene = story.sceneAtFraction(0.60f)
         val endScene = story.sceneAtFraction(0.95f)
         assertEquals(0, startScene.index)
-        assertTrue(midScene.index > startScene.index)
-        assertEquals(story.scenes.lastIndex, endScene.index)
+        assertEquals(1, secondScene.index)
+        assertEquals(2, thirdScene.index)
+        assertEquals(3, endScene.index)
     }
 
     @Test

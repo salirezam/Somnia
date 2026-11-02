@@ -81,12 +81,29 @@ class SomniaViewModel : ViewModel() {
         if (loaded != null) {
             _state.value = loaded
         }
-        // Automatically ensure covers & initial audio exist for stories on startup
-        _state.value.stories.forEach { story ->
-            val missingCovers = story.scenes.any { sc -> sc.localImagePath == null || !File(sc.localImagePath).exists() }
-            val missingDefaultAudio = story.audioPathForVoice(story.defaultVoiceId)?.let { !File(it).exists() } ?: true
-            if (missingCovers || missingDefaultAudio) {
-                generateStoryAssets(story.id)
+        // Ensure every story has all 4 scenes and generate all missing scene covers first
+        viewModelScope.launch {
+            for (story in _state.value.stories) {
+                val needsSceneRebuild = story.scenes.size < 4
+                val missingCovers = needsSceneRebuild || story.scenes.any { sc ->
+                    sc.localImagePath == null || !File(sc.localImagePath).exists()
+                }
+                if (missingCovers) {
+                    generateSceneCoversInternal(
+                        somniaStorage = somniaStorage,
+                        storyId = story.id,
+                        forceRegenerate = needsSceneRebuild,
+                        variationSeed = 0,
+                        engine = _state.value.selectedCoverEngine
+                    )
+                }
+            }
+            // After all scene covers are ready, generate any missing default story audio
+            for (story in _state.value.stories) {
+                val missingDefaultAudio = story.audioPathForVoice(story.defaultVoiceId)?.let { !File(it).exists() } ?: true
+                if (missingDefaultAudio) {
+                    generateStoryAssets(story.id)
+                }
             }
         }
     }
@@ -520,7 +537,6 @@ class SomniaViewModel : ViewModel() {
         engine: CoverEngine = _state.value.selectedCoverEngine
     ) {
         val somniaStorage = storage ?: return
-        if (storyId in _state.value.generatingStoryIds) return
         updateAndPersist {
             it.copy(
                 selectedCoverEngine = engine,
@@ -532,7 +548,7 @@ class SomniaViewModel : ViewModel() {
         viewModelScope.launch {
             try {
                 val variationSeed = (System.currentTimeMillis() and 0x7fff).toInt()
-                val ok = generateSceneCoversInternal(
+                val generatedCount = generateSceneCoversInternal(
                     somniaStorage = somniaStorage,
                     storyId = storyId,
                     forceRegenerate = true,
@@ -541,9 +557,9 @@ class SomniaViewModel : ViewModel() {
                 )
                 val isFa = _state.value.uiLanguage == StoryLanguage.FA
                 val engineName = engine.displayName(_state.value.uiLanguage)
-                val msg = if (ok) {
-                    if (isFa) "تصاویر صحنه‌ها با «$engineName» ساخته شد."
-                    else "Scene covers generated with \"$engineName\"."
+                val msg = if (generatedCount > 0) {
+                    if (isFa) "هر $generatedCount تصویر صحنه‌های قصه با «$engineName» ساخته شد."
+                    else "Generated all $generatedCount scene photos with \"$engineName\"."
                 } else {
                     if (isFa) "موتور «$engineName» خطا داد یا سهمیه سرور تمام شده است؛ موتور دیگری را انتخاب کنید."
                     else "Engine \"$engineName\" failed or is rate-limited; please select another engine."
@@ -697,18 +713,22 @@ class SomniaViewModel : ViewModel() {
         forceRegenerate: Boolean,
         variationSeed: Int,
         engine: CoverEngine = _state.value.selectedCoverEngine
-    ): Boolean {
-        val story = _state.value.stories.find { it.id == storyId } ?: return false
-        val scenesToProcess = story.scenes.ifEmpty {
-            buildStoryScenes(story.title, story.text, story.illustration.motif)
+    ): Int {
+        val story = _state.value.stories.find { it.id == storyId } ?: return 0
+        val scenesToProcess = if (story.scenes.size >= 4) {
+            story.scenes
+        } else {
+            buildStoryScenes(story.title, story.text, story.illustration.motif).also { rebuilt ->
+                updateStoryById(storyId) { s -> s.copy(scenes = rebuilt) }
+            }
         }
         val stamp = if (forceRegenerate) "_v$variationSeed" else ""
-        var anySuccess = false
+        var successCount = 0
 
         for (scene in scenesToProcess) {
             val currentPath = scene.localImagePath
             if (!forceRegenerate && currentPath != null && File(currentPath).exists()) {
-                anySuccess = true
+                successCount += 1
                 continue
             }
 
@@ -723,9 +743,10 @@ class SomniaViewModel : ViewModel() {
                 engine = engine
             )
             if (ok) {
-                anySuccess = true
+                successCount += 1
                 updateStoryById(storyId) { s ->
-                    val updatedScenes = s.scenes.map { sc ->
+                    val baseScenes = if (s.scenes.size >= 4) s.scenes else scenesToProcess
+                    val updatedScenes = baseScenes.map { sc ->
                         if (sc.index == scene.index) sc.copy(localImagePath = coverFile.absolutePath) else sc
                     }
                     val firstCover = updatedScenes.firstOrNull()?.localImagePath ?: s.illustration.localImagePath
@@ -736,7 +757,7 @@ class SomniaViewModel : ViewModel() {
                 }
             }
         }
-        return anySuccess
+        return successCount
     }
 
     private fun updateStoryById(storyId: String, transform: (Story) -> Story) {
