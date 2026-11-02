@@ -9,6 +9,8 @@ import java.io.File
 class VoiceRecorderController(private val context: Context) {
     private var recorder: MediaRecorder? = null
     private var previewPlayer: MediaPlayer? = null
+    private var currentPreviewPath: String? = null
+    private var onPreviewStateChanged: ((Boolean) -> Unit)? = null
     private var currentOutputFile: File? = null
     private var startTimeMs: Long = 0L
 
@@ -61,29 +63,44 @@ class VoiceRecorderController(private val context: Context) {
         }
     }
 
-    fun playPreview(filePath: String, onFinished: () -> Unit = {}) {
+    fun togglePreview(filePath: String, onStateChanged: (Boolean) -> Unit = {}) {
+        val activePlayer = previewPlayer
+        if (activePlayer != null && currentPreviewPath == filePath) {
+            stopPreview()
+            onStateChanged(false)
+            return
+        }
+        playPreview(filePath, onStateChanged)
+    }
+
+    fun playPreview(filePath: String, onStateChanged: (Boolean) -> Unit = {}) {
         stopPreview()
         if (!File(filePath).exists()) {
-            onFinished()
+            onStateChanged(false)
             return
         }
         try {
+            currentPreviewPath = filePath
+            onPreviewStateChanged = onStateChanged
             previewPlayer = MediaPlayer().apply {
                 setDataSource(filePath)
                 setOnCompletionListener {
                     stopPreview()
-                    onFinished()
                 }
                 prepare()
                 start()
             }
+            onStateChanged(true)
         } catch (_: Exception) {
             stopPreview()
-            onFinished()
+            onStateChanged(false)
         }
     }
 
     fun stopPreview() {
+        val callback = onPreviewStateChanged
+        onPreviewStateChanged = null
+        currentPreviewPath = null
         try {
             previewPlayer?.stop()
         } catch (_: Exception) {
@@ -93,6 +110,7 @@ class VoiceRecorderController(private val context: Context) {
         } catch (_: Exception) {
         }
         previewPlayer = null
+        callback?.invoke(false)
     }
 
     fun release() {

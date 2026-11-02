@@ -167,7 +167,9 @@ fun SomniaApp(
                     SomniaTab.VOICES -> VoicesScreen(
                         voices = state.voices,
                         uiLanguage = state.uiLanguage,
-                        onPlaySample = { path -> voiceRecorder?.playPreview(path) },
+                        onToggleSample = { path, onStateChanged ->
+                            voiceRecorder?.togglePreview(path, onStateChanged)
+                        },
                         onEditVoice = viewModel::openEditVoice,
                         onDeleteVoice = viewModel::deleteVoiceProfile,
                         onRecordNewVoice = { viewModel.openRecordVoice(true) }
@@ -534,7 +536,7 @@ private fun PlaylistsScreen(
 private fun VoicesScreen(
     voices: List<VoiceProfile>,
     uiLanguage: StoryLanguage,
-    onPlaySample: (String) -> Unit,
+    onToggleSample: (String, (Boolean) -> Unit) -> Unit,
     onEditVoice: (VoiceProfile) -> Unit,
     onDeleteVoice: (String) -> Unit,
     onRecordNewVoice: () -> Unit
@@ -542,6 +544,7 @@ private fun VoicesScreen(
     val colors = LocalSomniaColors.current
     val isFa = uiLanguage == StoryLanguage.FA
     var voicePendingDeletion by remember { mutableStateOf<VoiceProfile?>(null) }
+    var playingVoiceId by remember { mutableStateOf<String?>(null) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         HorizontalDivider(color = colors.divider, thickness = 1.dp)
@@ -589,9 +592,14 @@ private fun VoicesScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (voice.sampleFilePath != null) {
-                            QuietPillButton(
-                                text = if (isFa) "پخش" else "Play",
-                                onClick = { onPlaySample(voice.sampleFilePath) }
+                            val isSamplePlaying = playingVoiceId == voice.id
+                            SamplePlayPauseButton(
+                                isPlaying = isSamplePlaying,
+                                onClick = {
+                                    onToggleSample(voice.sampleFilePath) { active ->
+                                        playingVoiceId = if (active) voice.id else null
+                                    }
+                                }
                             )
                         }
                         QuietPillButton(
@@ -1367,6 +1375,7 @@ private fun RecordVoiceSheet(
     }
     var selectedMood by remember { mutableStateOf(VoiceMood.CALM) }
     var isRecording by remember { mutableStateOf(false) }
+    var isPreviewPlaying by remember(selectedMood) { mutableStateOf(false) }
     var recordingSeconds by remember { mutableIntStateOf(0) }
     var recordedFilePath by remember(editingVoice?.id) {
         mutableStateOf(editingVoice?.sampleFilePath)
@@ -1500,6 +1509,8 @@ private fun RecordVoiceSheet(
                                 voiceRecorder?.stopRecording()
                                 isRecording = false
                             }
+                            voiceRecorder?.stopPreview()
+                            isPreviewPlaying = false
                             selectedMood = mood
                         }
                         .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -1595,15 +1606,26 @@ private fun RecordVoiceSheet(
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.accent
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    QuietPillButton(
-                        text = if (isFa) "پخش نمونه" else "Listen",
-                        onClick = { voiceRecorder?.playPreview(currentPath) }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    SamplePlayPauseButton(
+                        isPlaying = isPreviewPlaying,
+                        onClick = {
+                            voiceRecorder?.togglePreview(currentPath) { active ->
+                                isPreviewPlaying = active
+                            }
+                        }
                     )
                     if (selectedMood != VoiceMood.CALM) {
                         QuietPillButton(
                             text = if (isFa) "پاک کردن" else "Clear",
-                            onClick = { moodPendingClear = selectedMood }
+                            onClick = {
+                                voiceRecorder?.stopPreview()
+                                isPreviewPlaying = false
+                                moodPendingClear = selectedMood
+                            }
                         )
                     }
                 }
@@ -1897,6 +1919,34 @@ private fun SomniaBottomBar(
             icon = { Icon(Icons.Outlined.MicNone, contentDescription = null) },
             label = { Text(if (isFa) "صداها" else "Voices") },
             colors = itemColors
+        )
+    }
+}
+
+@Composable
+private fun SamplePlayPauseButton(
+    isPlaying: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = LocalSomniaColors.current
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .background(if (isPlaying) colors.accent else colors.background.copy(alpha = 0.55f))
+            .border(
+                width = 1.dp,
+                color = if (isPlaying) colors.accent else colors.divider,
+                shape = CircleShape
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+            contentDescription = if (isPlaying) "Pause sample" else "Play sample",
+            tint = if (isPlaying) colors.onAccent else colors.accent,
+            modifier = Modifier.size(20.dp)
         )
     }
 }
