@@ -11,12 +11,12 @@ A family bedtime-story app for Android that reads stories in **your own (cloned)
 
 | Folder | Purpose |
 |---|---|
-| `docs/` | Plan and recording guide |
-| `colab/` | Google Colab notebooks (voice test, and later the voice server) |
-| `android/` | Android app (Kotlin + Jetpack Compose), coming in Phase 1 |
+| `docs/` | Plan, design brief, voice test results, and recording guide |
+| `colab/` | Google Colab notebooks (voice test, and later the OmniVoice + story image server) |
+| `android/` | Android app (Kotlin + Jetpack Compose, Dark/Light/System theme, RTL Farsi + English) |
 
-## Current phase: 0, voice test
+## Current phase: 1, Android app skeleton
 
-1. Record your reference clips → see [docs/recording_guide.md](docs/recording_guide.md)
-2. Open [colab/voice_test.ipynb](colab/voice_test.ipynb) in Google Colab and click **Run all**
-3. Listen, score, and pick the winning engine
+1. Open `Somnia\android` in **Android Studio**
+2. Let Gradle sync (uses `D:\Android\Sdk`)
+3. Connect your S24 Ultra and click **Run** (`▶`)

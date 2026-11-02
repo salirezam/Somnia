@@ -7,11 +7,15 @@ A bedtime-story app for one family. A parent uses it to pick stories and voices.
 
 ## Design direction (starting point, to be refined in the plan step)
 - **Feel:** quiet, hand-made, warm. A softly lit room, not a tech product.
-- **Dark first:** dark theme by default (it is used at night); a light theme comes second. No pure white screens, no bright blue.
-- **Color:** a deep, slightly blue-violet night base with one warm lamp-light accent. The accent is used for play and the current item only. Avoid purple-to-pink gradients.
-- **Type:** Farsi is the main language. Pick the Farsi typeface first (for example Vazirmatn or Estedad), then a Latin face that matches its weight and proportions. Story text is large and calm, with generous line height.
+- **Themes (Dark, Light, System):** supports **System**, **Dark** (lamp-lit night), and **Light** (warm paper storybook). No clinical pure white (`#FFFFFF`) screens, no harsh neon blue.
+- **Color:**
+  - *Dark:* deep blue-violet night base (`#14161F`), dusk surface (`#1E2230`), warm lamp-light accent (`#F2B866`).
+  - *Light:* warm paper base (`#F6F1E7`), cream surface (`#EFE8DA`), deep warm amber accent (`#C97A1D`) for clear contrast on paper.
+  - The accent is used for play and the current item only. Avoid purple-to-pink gradients.
+- **Type:** Farsi is the main language, using **Vazirmatn**, paired with a Latin face that matches its weight and proportions. Story text is large and calm, with generous line height.
 - **Shape:** vary corner radius with hierarchy. Do not make everything the same rounded card.
 - **Motion:** small and slow. Fade down when the sleep timer ends. No bouncy animations.
+- **Storybook cover illustration:** Each story can have a warm, soft-edged storybook illustration generated once by AI from the story's content (in a consistent muted watercolor/pencil bedtime style) and cached locally for the Player sheet and mini-player thumbnail.
 - **Right-to-left first:** layouts are designed in Farsi, then checked in English, never the other way around.
 
 ## Avoid (common AI-generated defaults)

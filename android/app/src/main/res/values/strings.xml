@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">Somnia</string>
+    <string name="tab_stories">Stories</string>
+    <string name="tab_playlists">Playlists</string>
+    <string name="tab_voices">Voices</string>
+    <string name="add_story">Add story</string>
+    <string name="record_voice">Record new voice</string>
+    <string name="new_playlist">New playlist</string>
+    <string name="sleep_timer">Sleep timer</string>
+    <string name="voice_label">Voice</string>
+    <string name="theme_system">System</string>
+    <string name="theme_dark">Night</string>
+    <string name="theme_light">Paper</string>
+    <string name="make_audio">Make audio &amp; cover</string>
+    <string name="save_story">Save story</string>
+    <string name="cancel">Cancel</string>
+</resources>

@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">Somnia</string>
+    <string name="tab_stories">قصه‌ها</string>
+    <string name="tab_playlists">مجموعه‌ها</string>
+    <string name="tab_voices">صداها</string>
+    <string name="add_story">افزودن قصه</string>
+    <string name="record_voice">ضبط صدای جدید</string>
+    <string name="new_playlist">مجموعه جدید</string>
+    <string name="sleep_timer">زمان‌بند خواب</string>
+    <string name="voice_label">صدا</string>
+    <string name="theme_system">سیستم</string>
+    <string name="theme_dark">شب</string>
+    <string name="theme_light">کاغذ</string>
+    <string name="make_audio">ساخت صدا و تصویر قصه</string>
+    <string name="save_story">ذخیره قصه</string>
+    <string name="cancel">انصراف</string>
+</resources>

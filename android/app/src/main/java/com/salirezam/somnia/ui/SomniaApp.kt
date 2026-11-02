@@ -1,0 +1,956 @@
+package com.salirezam.somnia.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Forward10
+import androidx.compose.material.icons.outlined.MicNone
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.QueueMusic
+import androidx.compose.material.icons.outlined.Replay10
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.salirezam.somnia.model.Playlist
+import com.salirezam.somnia.model.Story
+import com.salirezam.somnia.model.StoryLanguage
+import com.salirezam.somnia.model.VoiceProfile
+import com.salirezam.somnia.model.formatSeconds
+import com.salirezam.somnia.model.toLocalizedDigits
+import com.salirezam.somnia.ui.theme.LocalSomniaColors
+import com.salirezam.somnia.ui.theme.SomniaTheme
+import com.salirezam.somnia.ui.theme.ThemeMode
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SomniaApp(viewModel: SomniaViewModel) {
+    val state by viewModel.state.collectAsState()
+    val isRtl = state.uiLanguage == StoryLanguage.FA
+
+    SomniaTheme(
+        themeMode = state.themeMode,
+        isRtl = isRtl
+    ) {
+        val colors = LocalSomniaColors.current
+        val activeStory = state.activeStory
+        val activeVoice = state.voiceById(state.activeVoiceId)
+
+        Scaffold(
+            containerColor = colors.background,
+            bottomBar = {
+                Column(modifier = Modifier.background(colors.background)) {
+                    if (activeStory != null) {
+                        MiniPlayerBar(
+                            story = activeStory,
+                            voiceName = activeVoice.displayName(state.uiLanguage),
+                            uiLanguage = state.uiLanguage,
+                            isPlaying = state.isPlaying,
+                            onBarClick = { viewModel.openPlayerSheet(true) },
+                            onPlayPause = viewModel::togglePlayPause
+                        )
+                    }
+                    SomniaBottomBar(
+                        currentTab = state.currentTab,
+                        uiLanguage = state.uiLanguage,
+                        onSelectTab = viewModel::selectTab
+                    )
+                }
+            }
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(horizontal = 24.dp)
+            ) {
+                SomniaHeader(
+                    currentTab = state.currentTab,
+                    uiLanguage = state.uiLanguage,
+                    themeMode = state.themeMode,
+                    onToggleLanguage = viewModel::toggleLanguage,
+                    onCycleTheme = viewModel::cycleThemeMode
+                )
+
+                when (state.currentTab) {
+                    SomniaTab.STORIES -> StoriesScreen(
+                        stories = state.stories,
+                        activeStoryId = state.activeStoryId,
+                        uiLanguage = state.uiLanguage,
+                        resolveVoiceName = { id -> state.voiceById(id).displayName(state.uiLanguage) },
+                        onStoryClick = { story -> viewModel.playStory(story) },
+                        onAddStoryClick = { viewModel.openAddStory(true) }
+                    )
+
+                    SomniaTab.PLAYLISTS -> PlaylistsScreen(
+                        playlists = state.playlists,
+                        storiesById = state.stories.associateBy { it.id },
+                        uiLanguage = state.uiLanguage,
+                        resolveVoiceName = { id -> state.voiceById(id).displayName(state.uiLanguage) },
+                        onPlayEntry = { story, voiceId -> viewModel.playStory(story, voiceId) },
+                        onCycleEntryVoice = viewModel::cyclePlaylistEntryVoice
+                    )
+
+                    SomniaTab.VOICES -> VoicesScreen(
+                        voices = state.voices,
+                        uiLanguage = state.uiLanguage,
+                        onRecordNewVoice = { viewModel.openRecordVoice(true) }
+                    )
+                }
+            }
+        }
+
+        if (state.isPlayerSheetOpen && activeStory != null) {
+            ModalBottomSheet(
+                onDismissRequest = { viewModel.openPlayerSheet(false) },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = colors.surface,
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+            ) {
+                NowPlayingSheet(
+                    story = activeStory,
+                    voiceName = activeVoice.displayName(state.uiLanguage),
+                    uiLanguage = state.uiLanguage,
+                    isPlaying = state.isPlaying,
+                    elapsedSeconds = state.elapsedSeconds,
+                    sleepTimerMinutes = state.sleepTimerMinutes,
+                    onClose = { viewModel.openPlayerSheet(false) },
+                    onPlayPause = viewModel::togglePlayPause,
+                    onSeekBy = viewModel::seekBySeconds,
+                    onSeekFraction = viewModel::seekToFraction,
+                    onCycleSleepTimer = viewModel::cycleSleepTimer,
+                    onCycleVoice = viewModel::cycleActiveVoice
+                )
+            }
+        }
+
+        if (state.isAddStoryOpen) {
+            ModalBottomSheet(
+                onDismissRequest = { viewModel.openAddStory(false) },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = colors.surface,
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+            ) {
+                AddStorySheet(
+                    uiLanguage = state.uiLanguage,
+                    voices = state.voices,
+                    onDismiss = { viewModel.openAddStory(false) },
+                    onSave = viewModel::addStory
+                )
+            }
+        }
+
+        if (state.isRecordVoiceOpen) {
+            ModalBottomSheet(
+                onDismissRequest = { viewModel.openRecordVoice(false) },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = colors.surface,
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+            ) {
+                RecordVoiceSheet(
+                    uiLanguage = state.uiLanguage,
+                    onDismiss = { viewModel.openRecordVoice(false) },
+                    onSaveVoice = viewModel::addVoiceProfile
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SomniaHeader(
+    currentTab: SomniaTab,
+    uiLanguage: StoryLanguage,
+    themeMode: ThemeMode,
+    onToggleLanguage: () -> Unit,
+    onCycleTheme: () -> Unit
+) {
+    val colors = LocalSomniaColors.current
+    val isFa = uiLanguage == StoryLanguage.FA
+
+    val title = when (currentTab) {
+        SomniaTab.STORIES -> if (isFa) "قصه‌ها" else "Stories"
+        SomniaTab.PLAYLISTS -> if (isFa) "مجموعه‌ها" else "Playlists"
+        SomniaTab.VOICES -> if (isFa) "صداها" else "Voices"
+    }
+    val subtitle = when (currentTab) {
+        SomniaTab.STORIES -> if (isFa) "قصه‌های شبانه با صدای خانواده" else "Bedtime stories in family voices"
+        SomniaTab.PLAYLISTS -> if (isFa) "برای هر قصه، صدای دلخواه را انتخاب کنید" else "Tap a voice pill to assign a narrator per story"
+        SomniaTab.VOICES -> if (isFa) "نمونه صداهای ضبط‌شده برای شبیه‌سازی" else "Recorded voice samples for OmniVoice cloning"
+    }
+    val themeLabel = when (themeMode) {
+        ThemeMode.SYSTEM -> if (isFa) "تم: سیستم" else "Theme: System"
+        ThemeMode.DARK -> if (isFa) "تم: شب" else "Theme: Night"
+        ThemeMode.LIGHT -> if (isFa) "تم: کاغذ" else "Theme: Paper"
+    }
+    val langLabel = if (isFa) "EN" else "فارسی"
+
+    Column(modifier = Modifier.padding(top = 24.dp, bottom = 16.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineMedium,
+                color = colors.textPrimary
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                QuietPillButton(text = themeLabel, onClick = onCycleTheme)
+                QuietPillButton(text = langLabel, onClick = onToggleLanguage)
+            }
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.textSecondary
+        )
+    }
+}
+
+@Composable
+private fun StoriesScreen(
+    stories: List<Story>,
+    activeStoryId: String,
+    uiLanguage: StoryLanguage,
+    resolveVoiceName: (String) -> String,
+    onStoryClick: (Story) -> Unit,
+    onAddStoryClick: () -> Unit
+) {
+    val colors = LocalSomniaColors.current
+    val isFa = uiLanguage == StoryLanguage.FA
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        HorizontalDivider(color = colors.divider, thickness = 1.dp)
+
+        LazyColumn(modifier = Modifier.weight(1f)) {
+            items(stories, key = { it.id }) { story ->
+                val isCurrent = story.id == activeStoryId
+                val minsText = story.durationMinutes.toLocalizedDigits(uiLanguage)
+                val durationUnit = if (isFa) "دقیقه" else "min"
+                val voiceName = resolveVoiceName(story.defaultVoiceId)
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onStoryClick(story) }
+                        .padding(vertical = 18.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (story.isAudioReady || isCurrent) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isCurrent) colors.accent
+                                        else colors.accent.copy(alpha = 0.55f)
+                                    )
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                        }
+                        Text(
+                            text = story.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "$minsText $durationUnit  •  $voiceName",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary
+                    )
+                }
+                HorizontalDivider(color = colors.divider, thickness = 1.dp)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        QuietActionRow(
+            label = if (isFa) "افزودن قصه جدید" else "Add story",
+            onClick = onAddStoryClick
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun PlaylistsScreen(
+    playlists: List<Playlist>,
+    storiesById: Map<String, Story>,
+    uiLanguage: StoryLanguage,
+    resolveVoiceName: (String) -> String,
+    onPlayEntry: (Story, String) -> Unit,
+    onCycleEntryVoice: (String, Int) -> Unit
+) {
+    val colors = LocalSomniaColors.current
+    val isFa = uiLanguage == StoryLanguage.FA
+
+    LazyColumn(modifier = Modifier.fillMaxSize()) {
+        items(playlists, key = { it.id }) { playlist ->
+            Column(modifier = Modifier.padding(vertical = 12.dp)) {
+                Text(
+                    text = playlist.displayTitle(uiLanguage),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.textPrimary
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                HorizontalDivider(color = colors.divider, thickness = 1.dp)
+
+                playlist.entries.forEachIndexed { index, entry ->
+                    val story = storiesById[entry.storyId] ?: return@forEachIndexed
+                    val voiceName = resolveVoiceName(entry.voiceId)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onPlayEntry(story, entry.voiceId) }
+                            .padding(vertical = 14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = story.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.textPrimary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            val mins = story.durationMinutes.toLocalizedDigits(uiLanguage)
+                            Text(
+                                text = if (isFa) "$mins دقیقه" else "$mins min",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textSecondary
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        QuietPillButton(
+                            text = voiceName,
+                            onClick = { onCycleEntryVoice(playlist.id, index) }
+                        )
+                    }
+                    HorizontalDivider(color = colors.divider, thickness = 1.dp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoicesScreen(
+    voices: List<VoiceProfile>,
+    uiLanguage: StoryLanguage,
+    onRecordNewVoice: () -> Unit
+) {
+    val colors = LocalSomniaColors.current
+    val isFa = uiLanguage == StoryLanguage.FA
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        HorizontalDivider(color = colors.divider, thickness = 1.dp)
+        LazyColumn(modifier = Modifier.weight(1f)) {
+            items(voices, key = { it.id }) { voice ->
+                val secs = voice.sampleSeconds.toLocalizedDigits(uiLanguage)
+                val status = if (voice.isReady) {
+                    if (isFa) "آماده ($secs ثانیه نمونه)" else "Ready (${secs}s sample)"
+                } else {
+                    if (isFa) "نیاز به ضبط نمونه" else "Needs recording"
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 18.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = voice.displayName(uiLanguage),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = status,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textSecondary
+                        )
+                    }
+                    if (voice.isReady) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(colors.accent)
+                        )
+                    }
+                }
+                HorizontalDivider(color = colors.divider, thickness = 1.dp)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        QuietActionRow(
+            label = if (isFa) "ضبط صدای جدید" else "Record new voice",
+            onClick = onRecordNewVoice
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun MiniPlayerBar(
+    story: Story,
+    voiceName: String,
+    uiLanguage: StoryLanguage,
+    isPlaying: Boolean,
+    onBarClick: () -> Unit,
+    onPlayPause: () -> Unit
+) {
+    val colors = LocalSomniaColors.current
+    val isFa = uiLanguage == StoryLanguage.FA
+    val mins = story.durationMinutes.toLocalizedDigits(uiLanguage)
+    val unit = if (isFa) "دقیقه" else "min"
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .clickable(onClick = onBarClick),
+        color = colors.surface,
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            StoryIllustrationArtwork(
+                motif = story.illustration.motif,
+                size = 46.dp,
+                cornerRadius = 10.dp
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = story.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "$mins $unit  •  $voiceName",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textSecondary,
+                    maxLines = 1
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(colors.accent)
+                    .clickable(onClick = onPlayPause),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                    contentDescription = if (isPlaying) "Pause" else "Play",
+                    tint = colors.onAccent
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NowPlayingSheet(
+    story: Story,
+    voiceName: String,
+    uiLanguage: StoryLanguage,
+    isPlaying: Boolean,
+    elapsedSeconds: Int,
+    sleepTimerMinutes: Int?,
+    onClose: () -> Unit,
+    onPlayPause: () -> Unit,
+    onSeekBy: (Int) -> Unit,
+    onSeekFraction: (Float) -> Unit,
+    onCycleSleepTimer: () -> Unit,
+    onCycleVoice: () -> Unit
+) {
+    val colors = LocalSomniaColors.current
+    val isFa = uiLanguage == StoryLanguage.FA
+    val totalSeconds = (story.durationMinutes * 60).coerceAtLeast(60)
+    val fraction = (elapsedSeconds.toFloat() / totalSeconds.toFloat()).coerceIn(0f, 1f)
+    var showStoryText by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 28.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            IconButton(onClick = onClose) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = "Close",
+                    tint = colors.textSecondary
+                )
+            }
+        }
+
+        Text(
+            text = story.title,
+            style = MaterialTheme.typography.titleLarge,
+            color = colors.textPrimary,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = voiceName,
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.textSecondary
+        )
+
+        Spacer(modifier = Modifier.height(28.dp))
+
+        if (showStoryText) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(220.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(colors.background.copy(alpha = 0.55f))
+                    .clickable { showStoryText = false }
+                    .padding(20.dp)
+            ) {
+                Text(
+                    text = story.text,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = colors.textPrimary
+                )
+            }
+        } else {
+            StoryIllustrationArtwork(
+                motif = story.illustration.motif,
+                size = 220.dp,
+                cornerRadius = 36.dp,
+                modifier = Modifier.clickable { showStoryText = true }
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = if (showStoryText) {
+                if (isFa) "نمایش تصویر قصه" else "Tap to view AI story illustration"
+            } else {
+                if (isFa) "تصویر هوش مصنوعی قصه (برای متن لمس کنید)" else "AI story illustration (tap for text)"
+            },
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.textSecondary
+        )
+
+        Spacer(modifier = Modifier.height(24.dp))
+
+        Slider(
+            value = fraction,
+            onValueChange = onSeekFraction,
+            colors = SliderDefaults.colors(
+                thumbColor = colors.accent,
+                activeTrackColor = colors.accent,
+                inactiveTrackColor = colors.divider
+            )
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = formatSeconds(elapsedSeconds, uiLanguage),
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.textSecondary
+            )
+            Text(
+                text = formatSeconds(totalSeconds, uiLanguage),
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.textSecondary
+            )
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(28.dp)
+        ) {
+            IconButton(
+                onClick = { onSeekBy(-15) },
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Replay10,
+                    contentDescription = "Rewind 15 seconds",
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(CircleShape)
+                    .background(colors.accent)
+                    .clickable(onClick = onPlayPause),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                    contentDescription = if (isPlaying) "Pause" else "Play",
+                    tint = colors.onAccent,
+                    modifier = Modifier.size(34.dp)
+                )
+            }
+
+            IconButton(
+                onClick = { onSeekBy(15) },
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Forward10,
+                    contentDescription = "Forward 15 seconds",
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(28.dp))
+
+        val sleepLabel = if (sleepTimerMinutes == null) {
+            if (isFa) "زمان‌بند خواب · خاموش" else "Sleep timer · Off"
+        } else {
+            val mins = sleepTimerMinutes.toLocalizedDigits(uiLanguage)
+            if (isFa) "زمان‌بند خواب · $mins دقیقه" else "Sleep timer · ${mins}m"
+        }
+        val voicePillLabel = if (isFa) "صدا · $voiceName" else "Voice · $voiceName"
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)
+        ) {
+            QuietPillButton(text = sleepLabel, onClick = onCycleSleepTimer)
+            QuietPillButton(text = voicePillLabel, onClick = onCycleVoice)
+        }
+
+        Spacer(modifier = Modifier.height(28.dp))
+    }
+}
+
+@Composable
+private fun AddStorySheet(
+    uiLanguage: StoryLanguage,
+    voices: List<VoiceProfile>,
+    onDismiss: () -> Unit,
+    onSave: (String, String, StoryLanguage, String) -> Unit
+) {
+    val colors = LocalSomniaColors.current
+    val isFa = uiLanguage == StoryLanguage.FA
+    var title by remember { mutableStateOf("") }
+    var text by remember { mutableStateOf("") }
+    var storyLang by remember { mutableStateOf(uiLanguage) }
+    var selectedVoiceId by remember { mutableStateOf(voices.firstOrNull()?.id ?: "voice_dad") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 16.dp)
+    ) {
+        Text(
+            text = if (isFa) "افزودن قصه جدید" else "Add a bedtime story",
+            style = MaterialTheme.typography.titleLarge,
+            color = colors.textPrimary
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+
+        OutlinedTextField(
+            value = title,
+            onValueChange = { title = it },
+            label = { Text(if (isFa) "عنوان قصه" else "Story title") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+
+        OutlinedTextField(
+            value = text,
+            onValueChange = { text = it },
+            label = { Text(if (isFa) "متن قصه" else "Story text") },
+            minLines = 5,
+            maxLines = 8,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            QuietPillButton(
+                text = if (isFa) "زبان: ${storyLang.labelFa}" else "Language: ${storyLang.labelEn}",
+                onClick = {
+                    storyLang = if (storyLang == StoryLanguage.FA) StoryLanguage.EN else StoryLanguage.FA
+                }
+            )
+            val currentVoice = voices.find { it.id == selectedVoiceId } ?: voices.first()
+            QuietPillButton(
+                text = currentVoice.displayName(uiLanguage),
+                onClick = {
+                    val idx = voices.indexOfFirst { it.id == selectedVoiceId }.coerceAtLeast(0)
+                    selectedVoiceId = voices[(idx + 1) % voices.size].id
+                }
+            )
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            TextButton(onClick = onDismiss) {
+                Text(if (isFa) "انصراف" else "Cancel", color = colors.textSecondary)
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            QuietPillButton(
+                text = if (isFa) "ذخیره قصه و ساخت تصویر" else "Save story & cover",
+                onClick = { onSave(title, text, storyLang, selectedVoiceId) }
+            )
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun RecordVoiceSheet(
+    uiLanguage: StoryLanguage,
+    onDismiss: () -> Unit,
+    onSaveVoice: (String, String) -> Unit
+) {
+    val colors = LocalSomniaColors.current
+    val isFa = uiLanguage == StoryLanguage.FA
+    var name by remember { mutableStateOf("") }
+
+    val sampleScript = if (isFa) {
+        "«سلام عزیزم. امشب می‌خواهم برایت یک قصه‌ی قشنگ تعریف کنم. چشم‌هایت را ببند و خوب گوش کن. یکی بود، یکی نبود، غیر از خدا هیچ‌کس نبود.»"
+    } else {
+        "“Hello sweetheart. Tonight I'm going to tell you a lovely little story. Close your eyes, get cozy, and listen carefully.”"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 16.dp)
+    ) {
+        Text(
+            text = if (isFa) "ضبط نمونه صدا (۱۰ ثانیه)" else "Record voice sample (10s)",
+            style = MaterialTheme.typography.titleLarge,
+            color = colors.textPrimary
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text(if (isFa) "نام صدا (مثلاً صدای بابا)" else "Voice name (e.g. Dad's Voice)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Text(
+            text = if (isFa) "متن راهنما را با لحن آرام شبانه بخوانید:" else "Read this script in a calm bedtime voice:",
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.textSecondary
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = sampleScript,
+            style = MaterialTheme.typography.bodyLarge,
+            color = colors.textPrimary
+        )
+
+        Spacer(modifier = Modifier.height(20.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            TextButton(onClick = onDismiss) {
+                Text(if (isFa) "انصراف" else "Cancel", color = colors.textSecondary)
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            QuietPillButton(
+                text = if (isFa) "ذخیره صدا" else "Save voice",
+                onClick = { onSaveVoice(name, name) }
+            )
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun SomniaBottomBar(
+    currentTab: SomniaTab,
+    uiLanguage: StoryLanguage,
+    onSelectTab: (SomniaTab) -> Unit
+) {
+    val colors = LocalSomniaColors.current
+    val isFa = uiLanguage == StoryLanguage.FA
+
+    NavigationBar(
+        containerColor = colors.background,
+        tonalElevation = 0.dp
+    ) {
+        val itemColors = NavigationBarItemDefaults.colors(
+            selectedIconColor = colors.accent,
+            selectedTextColor = colors.accent,
+            unselectedIconColor = colors.textSecondary,
+            unselectedTextColor = colors.textSecondary,
+            indicatorColor = colors.surface
+        )
+
+        NavigationBarItem(
+            selected = currentTab == SomniaTab.STORIES,
+            onClick = { onSelectTab(SomniaTab.STORIES) },
+            icon = { Icon(Icons.Outlined.Book, contentDescription = null) },
+            label = { Text(if (isFa) "قصه‌ها" else "Stories") },
+            colors = itemColors
+        )
+        NavigationBarItem(
+            selected = currentTab == SomniaTab.PLAYLISTS,
+            onClick = { onSelectTab(SomniaTab.PLAYLISTS) },
+            icon = { Icon(Icons.Outlined.QueueMusic, contentDescription = null) },
+            label = { Text(if (isFa) "مجموعه‌ها" else "Playlists") },
+            colors = itemColors
+        )
+        NavigationBarItem(
+            selected = currentTab == SomniaTab.VOICES,
+            onClick = { onSelectTab(SomniaTab.VOICES) },
+            icon = { Icon(Icons.Outlined.MicNone, contentDescription = null) },
+            label = { Text(if (isFa) "صداها" else "Voices") },
+            colors = itemColors
+        )
+    }
+}
+
+@Composable
+private fun QuietPillButton(
+    text: String,
+    onClick: () -> Unit
+) {
+    val colors = LocalSomniaColors.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(24.dp))
+            .border(1.dp, colors.divider, RoundedCornerShape(24.dp))
+            .background(colors.background.copy(alpha = 0.45f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.textPrimary
+        )
+    }
+}
+
+@Composable
+private fun QuietActionRow(
+    label: String,
+    onClick: () -> Unit
+) {
+    val colors = LocalSomniaColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .border(1.dp, colors.divider, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.Add,
+            contentDescription = null,
+            tint = colors.accent,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleMedium,
+            color = colors.textPrimary
+        )
+    }
+}
