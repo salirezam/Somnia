@@ -18,6 +18,14 @@ data class StoryIllustration(
     val localImagePath: String? = null
 )
 
+data class StoryScene(
+    val index: Int,
+    val excerpt: String,
+    val prompt: String,
+    val motif: IllustrationMotif,
+    val localImagePath: String? = null
+)
+
 data class VoiceProfile(
     val id: String,
     val nameFa: String,
@@ -39,6 +47,15 @@ data class Story(
     val enabledVoiceIds: List<String>,
     val isAudioReady: Boolean,
     val illustration: StoryIllustration,
+    val scenes: List<StoryScene> = listOf(
+        StoryScene(
+            index = 0,
+            excerpt = text,
+            prompt = illustration.prompt,
+            motif = illustration.motif,
+            localImagePath = illustration.localImagePath
+        )
+    ),
     val audioPathsByVoice: Map<String, String> = emptyMap()
 ) {
     val defaultVoiceId: String
@@ -46,6 +63,21 @@ data class Story(
 
     fun audioPathForVoice(voiceId: String): String? =
         audioPathsByVoice[voiceId] ?: audioPathsByVoice.values.firstOrNull()
+
+    fun sceneAtFraction(fraction: Float): StoryScene {
+        if (scenes.isEmpty()) {
+            return StoryScene(
+                index = 0,
+                excerpt = text,
+                prompt = illustration.prompt,
+                motif = illustration.motif,
+                localImagePath = illustration.localImagePath
+            )
+        }
+        val clamped = fraction.coerceIn(0f, 0.9999f)
+        val idx = (clamped * scenes.size).toInt().coerceIn(0, scenes.lastIndex)
+        return scenes[idx]
+    }
 }
 
 data class PlaylistEntry(
@@ -82,7 +114,58 @@ fun formatSeconds(seconds: Int, lang: StoryLanguage): String {
     return raw.map { ch -> if (ch in '0'..'9') persianDigits[ch - '0'] else ch }.joinToString("")
 }
 
-fun buildStoryIllustrationPrompt(title: String, storyText: String): String {
-    val snippet = storyText.take(120).replace("\n", " ").trim()
-    return "Warm muted storybook watercolor illustration for bedtime, soft edges, dark night sky and gentle lamp light, no text: $title — $snippet"
+const val STORYBOOK_CARTOON_STYLE =
+    "Cozy 2D bedtime storybook cartoon illustration, soft watercolor and colored-pencil texture, " +
+        "warm muted night palette with deep indigo sky and soft golden crescent moon glow, " +
+        "gentle rounded cute animal characters on mossy hills, peaceful nursery atmosphere, no text, no letters"
+
+fun buildStoryIllustrationPrompt(title: String, sceneExcerpt: String, sceneIndex: Int = 0, totalScenes: Int = 1): String {
+    val snippet = sceneExcerpt.take(140).replace("\n", " ").trim()
+    val stageHint = when {
+        totalScenes <= 1 -> "main bedtime scene"
+        sceneIndex == 0 -> "opening scene introducing the character at dusk"
+        sceneIndex == totalScenes - 1 -> "final sleepy scene curled up peacefully asleep under the crescent moon"
+        else -> "middle adventure scene under starry night sky"
+    }
+    return "$STORYBOOK_CARTOON_STYLE, $stageHint for story \"$title\": $snippet"
+}
+
+fun buildStoryScenes(
+    title: String,
+    storyText: String,
+    baseMotif: IllustrationMotif = IllustrationMotif.SLEEPING_FOX
+): List<StoryScene> {
+    val sentences = storyText
+        .split(Regex("(?<=[.!?؟…\\n])\\s+"))
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+
+    val targetSceneCount = when {
+        sentences.size >= 6 -> 4
+        sentences.size >= 3 -> 3
+        sentences.size == 2 -> 2
+        else -> 3
+    }
+
+    val chunks = if (sentences.size >= 2) {
+        val groupSize = (sentences.size + targetSceneCount - 1) / targetSceneCount
+        sentences.chunked(groupSize.coerceAtLeast(1))
+    } else {
+        val words = storyText.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val groupSize = (words.size + 2) / 3
+        words.chunked(groupSize.coerceAtLeast(1)).map { it.joinToString(" ") }
+    }.ifEmpty { listOf(storyText) }
+
+    val motifs = IllustrationMotif.entries
+    val startOrdinal = baseMotif.ordinal
+
+    return chunks.mapIndexed { idx, chunk ->
+        val motif = motifs[(startOrdinal + idx) % motifs.size]
+        StoryScene(
+            index = idx,
+            excerpt = chunk,
+            prompt = buildStoryIllustrationPrompt(title, chunk, idx, chunks.size),
+            motif = motif
+        )
+    }
 }

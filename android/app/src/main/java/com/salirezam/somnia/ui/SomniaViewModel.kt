@@ -11,6 +11,7 @@ import com.salirezam.somnia.model.StoryIllustration
 import com.salirezam.somnia.model.StoryLanguage
 import com.salirezam.somnia.model.VoiceProfile
 import com.salirezam.somnia.model.buildStoryIllustrationPrompt
+import com.salirezam.somnia.model.buildStoryScenes
 import com.salirezam.somnia.network.SomniaCloudGenerator
 import com.salirezam.somnia.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,6 +43,7 @@ data class SomniaUiState(
     val sleepTimerMinutes: Int? = 20,
     val sleepTimerRemainingSeconds: Int? = 20 * 60,
     val generatingStoryIds: Set<String> = emptySet(),
+    val editingVoice: VoiceProfile? = null,
     val isPlayerSheetOpen: Boolean = false,
     val isAddStoryOpen: Boolean = false,
     val isRecordVoiceOpen: Boolean = false,
@@ -256,7 +258,11 @@ class SomniaViewModel : ViewModel() {
     }
 
     fun openRecordVoice(open: Boolean) {
-        _state.update { it.copy(isRecordVoiceOpen = open) }
+        _state.update { it.copy(isRecordVoiceOpen = open, editingVoice = null) }
+    }
+
+    fun openEditVoice(voice: VoiceProfile) {
+        _state.update { it.copy(isRecordVoiceOpen = true, editingVoice = voice) }
     }
 
     fun openNewPlaylist(open: Boolean) {
@@ -278,6 +284,7 @@ class SomniaViewModel : ViewModel() {
         val wordCount = cleanText.split(Regex("\\s+")).size
         val estimatedMinutes = (wordCount / 110).coerceAtLeast(3)
         val finalVoices = enabledVoiceIds.ifEmpty { _state.value.voices.map { it.id } }
+        val scenes = buildStoryScenes(cleanTitle, cleanText, motif)
 
         val newStory = Story(
             id = "story_${System.currentTimeMillis()}",
@@ -288,9 +295,10 @@ class SomniaViewModel : ViewModel() {
             enabledVoiceIds = finalVoices,
             isAudioReady = false,
             illustration = StoryIllustration(
-                prompt = buildStoryIllustrationPrompt(cleanTitle, cleanText),
+                prompt = scenes.first().prompt,
                 motif = motif
-            )
+            ),
+            scenes = scenes
         )
         updateAndPersist { current ->
             current.copy(
@@ -303,28 +311,126 @@ class SomniaViewModel : ViewModel() {
         }
     }
 
-    fun generateStoryAssets(storyId: String) {
-        val somniaStorage = storage ?: return
-        val story = _state.value.stories.find { it.id == storyId } ?: return
-        if (storyId in _state.value.generatingStoryIds) return
+    fun saveVoiceProfile(
+        id: String?,
+        nameFa: String,
+        nameEn: String,
+        sampleFilePath: String? = null,
+        sampleSeconds: Int = 10
+    ) {
+        val cleanFa = nameFa.trim().ifEmpty { nameEn.trim() }
+        val cleanEn = nameEn.trim().ifEmpty { cleanFa }
+        if (cleanFa.isEmpty()) return
 
+        updateAndPersist { current ->
+            val updatedVoices = if (id != null && current.voices.any { it.id == id }) {
+                current.voices.map { existing ->
+                    if (existing.id != id) existing
+                    else existing.copy(
+                        nameFa = cleanFa,
+                        nameEn = cleanEn,
+                        sampleSeconds = sampleSeconds.coerceAtLeast(1),
+                        isReady = true,
+                        sampleFilePath = sampleFilePath ?: existing.sampleFilePath
+                    )
+                }
+            } else {
+                val newVoice = VoiceProfile(
+                    id = "voice_${System.currentTimeMillis()}",
+                    nameFa = cleanFa,
+                    nameEn = cleanEn,
+                    sampleSeconds = sampleSeconds.coerceAtLeast(1),
+                    isReady = true,
+                    sampleFilePath = sampleFilePath
+                )
+                current.voices + newVoice
+            }
+            current.copy(
+                voices = updatedVoices,
+                isRecordVoiceOpen = false,
+                editingVoice = null
+            )
+        }
+    }
+
+    fun addVoiceProfile(
+        nameFa: String,
+        nameEn: String,
+        sampleFilePath: String? = null,
+        sampleSeconds: Int = 10
+    ) {
+        saveVoiceProfile(
+            id = null,
+            nameFa = nameFa,
+            nameEn = nameEn,
+            sampleFilePath = sampleFilePath,
+            sampleSeconds = sampleSeconds
+        )
+    }
+
+    fun deleteVoiceProfile(voiceId: String) {
+        updateAndPersist { current ->
+            if (current.voices.size <= 1) return@updateAndPersist current
+            val removed = current.voices.find { it.id == voiceId }
+            val remainingVoices = current.voices.filterNot { it.id == voiceId }
+            if (remainingVoices.isEmpty()) return@updateAndPersist current
+            val fallbackId = remainingVoices.first().id
+
+            removed?.sampleFilePath?.let { path ->
+                runCatching { File(path).delete() }
+            }
+
+            val updatedStories = current.stories.map { story ->
+                val filtered = story.enabledVoiceIds.filterNot { it == voiceId }
+                story.copy(
+                    enabledVoiceIds = filtered.ifEmpty { listOf(fallbackId) },
+                    audioPathsByVoice = story.audioPathsByVoice - voiceId
+                )
+            }
+            val updatedPlaylists = current.playlists.map { pl ->
+                pl.copy(
+                    entries = pl.entries.map { entry ->
+                        if (entry.voiceId == voiceId) entry.copy(voiceId = fallbackId) else entry
+                    }
+                )
+            }
+            val nextActiveVoice = if (current.activeVoiceId == voiceId) fallbackId else current.activeVoiceId
+
+            current.copy(
+                voices = remainingVoices,
+                stories = updatedStories,
+                playlists = updatedPlaylists,
+                activeVoiceId = nextActiveVoice,
+                isRecordVoiceOpen = false,
+                editingVoice = null
+            )
+        }
+    }
+
+    fun regenerateStoryCovers(storyId: String) {
+        val somniaStorage = storage ?: return
+        if (storyId in _state.value.generatingStoryIds) return
         _state.update { it.copy(generatingStoryIds = it.generatingStoryIds + storyId) }
 
         viewModelScope.launch {
             try {
-                // 1. Generate AI bedtime cover image if not already downloaded
-                val currentCoverPath = story.illustration.localImagePath
-                if (currentCoverPath == null || !File(currentCoverPath).exists()) {
-                    val coverFile = File(somniaStorage.coversDir, "cover_${story.id}.jpg")
-                    val coverOk = cloudGenerator.generateCoverImage(story.illustration.prompt, coverFile)
-                    if (coverOk) {
-                        updateStoryById(storyId) { s ->
-                            s.copy(illustration = s.illustration.copy(localImagePath = coverFile.absolutePath))
-                        }
-                    }
-                }
+                val variationSeed = (System.currentTimeMillis() and 0x7fff).toInt()
+                generateSceneCoversInternal(somniaStorage, storyId, forceRegenerate = true, variationSeed = variationSeed)
+            } finally {
+                _state.update { it.copy(generatingStoryIds = it.generatingStoryIds - storyId) }
+            }
+        }
+    }
 
-                // 2. Generate OmniVoice audio for every enabled voice
+    fun generateStoryAssets(storyId: String) {
+        val somniaStorage = storage ?: return
+        if (storyId in _state.value.generatingStoryIds) return
+        _state.update { it.copy(generatingStoryIds = it.generatingStoryIds + storyId) }
+
+        viewModelScope.launch {
+            try {
+                generateSceneCoversInternal(somniaStorage, storyId, forceRegenerate = false, variationSeed = 0)
+
                 val latestStory = _state.value.stories.find { it.id == storyId } ?: return@launch
                 val voicesMap = _state.value.voices.associateBy { it.id }
                 val refText = if (latestStory.language == StoryLanguage.FA) {
@@ -339,7 +445,7 @@ class SomniaViewModel : ViewModel() {
 
                     val voiceProfile = voicesMap[voiceId]
                     val sampleFile = voiceProfile?.sampleFilePath?.let { File(it) }?.takeIf { it.exists() }
-                    val destAudio = File(somniaStorage.audioDir, "${story.id}_${voiceId}.wav")
+                    val destAudio = File(somniaStorage.audioDir, "${latestStory.id}_${voiceId}.wav")
 
                     val audioOk = cloudGenerator.generateStoryAudio(
                         storyText = latestStory.text,
@@ -364,35 +470,47 @@ class SomniaViewModel : ViewModel() {
         }
     }
 
+    private suspend fun generateSceneCoversInternal(
+        somniaStorage: SomniaStorage,
+        storyId: String,
+        forceRegenerate: Boolean,
+        variationSeed: Int
+    ) {
+        val story = _state.value.stories.find { it.id == storyId } ?: return
+        val scenesToProcess = story.scenes.ifEmpty {
+            buildStoryScenes(story.title, story.text, story.illustration.motif)
+        }
+        val stamp = if (forceRegenerate) "_v$variationSeed" else ""
+
+        for (scene in scenesToProcess) {
+            val currentPath = scene.localImagePath
+            if (!forceRegenerate && currentPath != null && File(currentPath).exists()) continue
+
+            val coverFile = File(somniaStorage.coversDir, "cover_${story.id}_s${scene.index}$stamp.jpg")
+            val ok = cloudGenerator.generateCoverImage(
+                prompt = scene.prompt,
+                destFile = coverFile,
+                variationSeed = variationSeed + scene.index * 37
+            )
+            if (ok) {
+                updateStoryById(storyId) { s ->
+                    val updatedScenes = s.scenes.map { sc ->
+                        if (sc.index == scene.index) sc.copy(localImagePath = coverFile.absolutePath) else sc
+                    }
+                    val firstCover = updatedScenes.firstOrNull()?.localImagePath ?: s.illustration.localImagePath
+                    s.copy(
+                        illustration = s.illustration.copy(localImagePath = firstCover),
+                        scenes = updatedScenes
+                    )
+                }
+            }
+        }
+    }
+
     private fun updateStoryById(storyId: String, transform: (Story) -> Story) {
         updateAndPersist { current ->
             current.copy(
                 stories = current.stories.map { s -> if (s.id == storyId) transform(s) else s }
-            )
-        }
-    }
-
-    fun addVoiceProfile(
-        nameFa: String,
-        nameEn: String,
-        sampleFilePath: String? = null,
-        sampleSeconds: Int = 10
-    ) {
-        val cleanFa = nameFa.trim().ifEmpty { nameEn.trim() }
-        val cleanEn = nameEn.trim().ifEmpty { cleanFa }
-        if (cleanFa.isEmpty()) return
-        val newVoice = VoiceProfile(
-            id = "voice_${System.currentTimeMillis()}",
-            nameFa = cleanFa,
-            nameEn = cleanEn,
-            sampleSeconds = sampleSeconds.coerceAtLeast(1),
-            isReady = true,
-            sampleFilePath = sampleFilePath
-        )
-        updateAndPersist { current ->
-            current.copy(
-                voices = current.voices + newVoice,
-                isRecordVoiceOpen = false
             )
         }
     }
@@ -446,60 +564,75 @@ private fun initialVoices(): List<VoiceProfile> = listOf(
     )
 )
 
+private fun createInitialStory(
+    id: String,
+    title: String,
+    text: String,
+    language: StoryLanguage,
+    durationMinutes: Int,
+    enabledVoiceIds: List<String>,
+    isAudioReady: Boolean,
+    motif: IllustrationMotif
+): Story {
+    val scenes = buildStoryScenes(title, text, motif)
+    return Story(
+        id = id,
+        title = title,
+        text = text,
+        language = language,
+        durationMinutes = durationMinutes,
+        enabledVoiceIds = enabledVoiceIds,
+        isAudioReady = isAudioReady,
+        illustration = StoryIllustration(
+            prompt = scenes.first().prompt,
+            motif = motif
+        ),
+        scenes = scenes
+    )
+}
+
 private fun initialStories(): List<Story> {
     val allVoices = listOf("voice_dad", "voice_mom", "voice_grandma")
     return listOf(
-        Story(
+        createInitialStory(
             id = "story_bunny",
             title = "خرگوش کوچولو و ستاره نقره‌ای",
-            text = "یکی بود، یکی نبود. در جنگلی سبز و آرام، خرگوش کوچولویی به اسم پنبه زندگی می‌کرد. هر شب وقتی ماه بالا می‌آمد، پنبه به ستاره‌ی نقره‌ای بالای درخت بلوط نگاه می‌کرد و آرزوهای قشنگش را آهسته در گوش باد می‌گفت.",
+            text = "یکی بود، یکی نبود. در جنگلی سبز و آرام، خرگوش کوچولویی به اسم پنبه زندگی می‌کرد. هر شب وقتی ماه بالا می‌آمد، پنبه به ستاره‌ی نقره‌ای بالای درخت بلوط نگاه می‌کرد. او آرزوهای قشنگش را آهسته در گوش باد می‌گفت و آرام به خواب می‌رفت.",
             language = StoryLanguage.FA,
             durationMinutes = 15,
             enabledVoiceIds = allVoices,
             isAudioReady = true,
-            illustration = StoryIllustration(
-                prompt = "Warm muted storybook watercolor of a sleeping little fox/bunny curled on moss under a crescent moon and silver stars",
-                motif = IllustrationMotif.SLEEPING_FOX
-            )
+            motif = IllustrationMotif.SLEEPING_FOX
         ),
-        Story(
+        createInitialStory(
             id = "story_bear",
             title = "سفر خرس خواب‌آلود به ماه",
-            text = "خرس کوچولو خمیازه‌ای کشید و شال‌گردن پشمی‌اش را دور گردنش پیچید. امشب قرار بود روی یک ابر نرم بنشیند و تا خود ماه سفر کند تا ببیند ماه شب‌ها چه لالایی‌ای می‌خواند.",
+            text = "خرس کوچولو خمیازه‌ای کشید و شال‌گردن پشمی‌اش را دور گردنش پیچید. امشب قرار بود روی یک ابر نرم بنشیند و تا خود ماه سفر کند. وقتی به ماه رسید، دید ستاره‌ها برایش لالایی می‌خوانند.",
             language = StoryLanguage.FA,
             durationMinutes = 20,
             enabledVoiceIds = listOf("voice_mom", "voice_dad"),
             isAudioReady = true,
-            illustration = StoryIllustration(
-                prompt = "Warm muted bedtime storybook illustration of a sleepy brown bear resting on a soft cloud beneath the crescent moon",
-                motif = IllustrationMotif.MOON_BEAR
-            )
+            motif = IllustrationMotif.MOON_BEAR
         ),
-        Story(
+        createInitialStory(
             id = "story_lullaby",
             title = "افسانه لالایی شبانه",
-            text = "وقتی چراغ‌های اتاق خاموش می‌شوند و نسیم خنک شب از کنار پرده رد می‌شود، جغد مهربان روی شاخه‌ی بید می‌نشیند و آرام‌ترین لالایی جنگل را برای بچه‌ها می‌خواند.",
+            text = "وقتی چراغ‌های اتاق خاموش می‌شوند و نسیم خنک شب از کنار پرده رد می‌شود، جغد مهربان روی شاخه‌ی بید می‌نشیند. او آرام‌ترین لالایی جنگل را برای بچه‌ها می‌خواند تا خواب‌های شیرین ببینند.",
             language = StoryLanguage.FA,
             durationMinutes = 12,
             enabledVoiceIds = allVoices,
             isAudioReady = false,
-            illustration = StoryIllustration(
-                prompt = "Soft storybook watercolor of a gentle owl perched on a willow branch at night with warm lantern light",
-                motif = IllustrationMotif.STARLIGHT_OWL
-            )
+            motif = IllustrationMotif.STARLIGHT_OWL
         ),
-        Story(
+        createInitialStory(
             id = "story_cotton_en",
             title = "Cotton and the Quiet Forest",
-            text = "Once upon a time, in a quiet green forest, there lived a little bunny named Cotton. Every evening when the lamp was dimmed, the forest grew still and the silver stars came out one by one.",
+            text = "Once upon a time, in a quiet green forest, there lived a little bunny named Cotton. Every evening when the lamp was dimmed, the forest grew still. The silver stars came out one by one to wish Cotton a peaceful good night.",
             language = StoryLanguage.EN,
             durationMinutes = 10,
             enabledVoiceIds = allVoices,
             isAudioReady = true,
-            illustration = StoryIllustration(
-                prompt = "Warm muted storybook watercolor of a white bunny resting under a starry night sky in a quiet forest",
-                motif = IllustrationMotif.SILVER_BUNNY
-            )
+            motif = IllustrationMotif.SILVER_BUNNY
         )
     )
 }

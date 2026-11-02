@@ -9,7 +9,9 @@ import com.salirezam.somnia.model.PlaylistEntry
 import com.salirezam.somnia.model.Story
 import com.salirezam.somnia.model.StoryIllustration
 import com.salirezam.somnia.model.StoryLanguage
+import com.salirezam.somnia.model.StoryScene
 import com.salirezam.somnia.model.VoiceProfile
+import com.salirezam.somnia.model.buildStoryScenes
 import com.salirezam.somnia.ui.SomniaUiState
 import com.salirezam.somnia.ui.theme.ThemeMode
 import org.json.JSONArray
@@ -145,6 +147,17 @@ class SomniaStorage(private val context: Context) {
                 if (s.illustration.localImagePath != null) {
                     put("localImagePath", s.illustration.localImagePath)
                 }
+                val scenesArr = JSONArray()
+                s.scenes.forEach { sc ->
+                    scenesArr.put(JSONObject().apply {
+                        put("index", sc.index)
+                        put("excerpt", sc.excerpt)
+                        put("prompt", sc.prompt)
+                        put("motif", sc.motif.name)
+                        if (sc.localImagePath != null) put("localImagePath", sc.localImagePath)
+                    })
+                }
+                put("scenes", scenesArr)
                 val audioMapObj = JSONObject()
                 s.audioPathsByVoice.forEach { (k, v) -> audioMapObj.put(k, v) }
                 put("audioPathsByVoice", audioMapObj)
@@ -177,20 +190,41 @@ class SomniaStorage(private val context: Context) {
             val lang = runCatching { StoryLanguage.valueOf(obj.optString("language")) }
                 .getOrDefault(StoryLanguage.FA)
             val localImage = obj.optString("localImagePath", "").ifEmpty { null }
+            val title = obj.getString("title")
+            val text = obj.getString("text")
+
+            val scenesArr = obj.optJSONArray("scenes")
+            val parsedScenes = if (scenesArr != null && scenesArr.length() > 0) {
+                (0 until scenesArr.length()).mapNotNull { sIdx ->
+                    val sObj = scenesArr.optJSONObject(sIdx) ?: return@mapNotNull null
+                    val sMotif = runCatching { IllustrationMotif.valueOf(sObj.optString("motif")) }
+                        .getOrDefault(motif)
+                    StoryScene(
+                        index = sObj.optInt("index", sIdx),
+                        excerpt = sObj.optString("excerpt", text),
+                        prompt = sObj.optString("prompt", ""),
+                        motif = sMotif,
+                        localImagePath = sObj.optString("localImagePath", "").ifEmpty { null }
+                    )
+                }
+            } else {
+                buildStoryScenes(title, text, motif)
+            }
 
             Story(
                 id = obj.getString("id"),
-                title = obj.getString("title"),
-                text = obj.getString("text"),
+                title = title,
+                text = text,
                 language = lang,
                 durationMinutes = obj.optInt("durationMinutes", 10),
                 enabledVoiceIds = enabledVoices,
                 isAudioReady = obj.optBoolean("isAudioReady", audioMap.isNotEmpty()),
                 illustration = StoryIllustration(
-                    prompt = obj.optString("prompt", ""),
+                    prompt = obj.optString("prompt", parsedScenes.first().prompt),
                     motif = motif,
-                    localImagePath = localImage
+                    localImagePath = localImage ?: parsedScenes.first().localImagePath
                 ),
+                scenes = parsedScenes,
                 audioPathsByVoice = audioMap
             )
         }

@@ -1,11 +1,14 @@
 package com.salirezam.somnia
 
+import com.salirezam.somnia.model.STORYBOOK_CARTOON_STYLE
 import com.salirezam.somnia.model.StoryLanguage
 import com.salirezam.somnia.model.formatSeconds
 import com.salirezam.somnia.model.toLocalizedDigits
 import com.salirezam.somnia.ui.SomniaViewModel
 import com.salirezam.somnia.ui.theme.ThemeMode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -61,6 +64,48 @@ class SomniaViewModelTest {
         )
         val addedSkipped = vm.state.value.stories.first()
         assertEquals(listOf("voice_dad", "voice_mom"), addedSkipped.enabledVoiceIds)
+    }
+
+    @Test
+    fun editingAndDeletingVoiceUpdatesProfilesAndStoryReferences() {
+        val vm = SomniaViewModel()
+        val dadVoice = vm.state.value.voices.first { it.id == "voice_dad" }
+        vm.openEditVoice(dadVoice)
+        assertEquals("voice_dad", vm.state.value.editingVoice?.id)
+
+        vm.saveVoiceProfile(
+            existingId = "voice_dad",
+            nameFa = "صدای بابا علیرضا",
+            nameEn = "Dad Alireza",
+            sampleFilePath = "/tmp/dad_new.m4a",
+            sampleSeconds = 12
+        )
+        val editedDad = vm.state.value.voices.first { it.id == "voice_dad" }
+        assertEquals("صدای بابا علیرضا", editedDad.nameFa)
+        assertEquals("Dad Alireza", editedDad.nameEn)
+        assertEquals(12, editedDad.sampleSeconds)
+
+        vm.deleteVoiceProfile("voice_dad")
+        assertFalse(vm.state.value.voices.any { it.id == "voice_dad" })
+        assertNotEquals("voice_dad", vm.state.value.activeVoiceId)
+        assertTrue(vm.state.value.stories.none { "voice_dad" in it.enabledVoiceIds })
+    }
+
+    @Test
+    fun storyBuildsMultipleCartoonScenesAndSelectsCoverByPlaybackProgress() {
+        val vm = SomniaViewModel()
+        val story = vm.state.value.stories.first()
+        assertTrue(story.scenes.size >= 3)
+        story.scenes.forEach { scene ->
+            assertTrue(scene.prompt.contains(STORYBOOK_CARTOON_STYLE))
+        }
+
+        val startScene = story.sceneAtFraction(0.0f)
+        val midScene = story.sceneAtFraction(0.55f)
+        val endScene = story.sceneAtFraction(0.95f)
+        assertEquals(0, startScene.index)
+        assertTrue(midScene.index > startScene.index)
+        assertEquals(story.scenes.lastIndex, endScene.index)
     }
 
     @Test

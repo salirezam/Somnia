@@ -16,10 +16,14 @@ import java.util.UUID
 class SomniaCloudGenerator(
     private val baseUrl: String = DEFAULT_OMNIVOICE_SPACE_URL
 ) {
-    suspend fun generateCoverImage(prompt: String, destFile: File): Boolean = withContext(Dispatchers.IO) {
+    suspend fun generateCoverImage(
+        prompt: String,
+        destFile: File,
+        variationSeed: Int = 0
+    ): Boolean = withContext(Dispatchers.IO) {
         try {
             val encoded = URLEncoder.encode(prompt, "UTF-8")
-            val seed = (prompt.hashCode() and 0x7fffffff)
+            val seed = ((prompt.hashCode() + variationSeed) and 0x7fffffff)
             val url = URL("https://image.pollinations.ai/prompt/$encoded?width=512&height=512&nologo=true&seed=$seed")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 30_000

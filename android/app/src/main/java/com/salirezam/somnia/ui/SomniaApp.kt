@@ -102,8 +102,11 @@ fun SomniaApp(
             bottomBar = {
                 Column(modifier = Modifier.background(colors.background)) {
                     if (activeStory != null) {
+                        val totalSecs = (activeStory.durationMinutes * 60).coerceAtLeast(60)
+                        val miniFraction = (state.elapsedSeconds.toFloat() / totalSecs.toFloat()).coerceIn(0f, 1f)
                         MiniPlayerBar(
                             story = activeStory,
+                            playbackFraction = miniFraction,
                             voiceName = activeVoice.displayName(state.uiLanguage),
                             uiLanguage = state.uiLanguage,
                             isPlaying = state.isPlaying,
@@ -160,6 +163,8 @@ fun SomniaApp(
                         voices = state.voices,
                         uiLanguage = state.uiLanguage,
                         onPlaySample = { path -> voiceRecorder?.playPreview(path) },
+                        onEditVoice = viewModel::openEditVoice,
+                        onDeleteVoice = viewModel::deleteVoiceProfile,
                         onRecordNewVoice = { viewModel.openRecordVoice(true) }
                     )
                 }
@@ -189,7 +194,8 @@ fun SomniaApp(
                     onSeekFraction = viewModel::seekToFraction,
                     onCycleSleepTimer = viewModel::cycleSleepTimer,
                     onSelectVoice = viewModel::selectActiveVoice,
-                    onGenerateAssets = { viewModel.generateStoryAssets(activeStory.id) }
+                    onGenerateAssets = { viewModel.generateStoryAssets(activeStory.id) },
+                    onRegenerateCovers = { viewModel.regenerateStoryCovers(activeStory.id) }
                 )
             }
         }
@@ -219,10 +225,13 @@ fun SomniaApp(
             ) {
                 RecordVoiceSheet(
                     uiLanguage = state.uiLanguage,
+                    editingVoice = state.editingVoice,
+                    canDelete = state.voices.size > 1,
                     storage = storage,
                     voiceRecorder = voiceRecorder,
                     onDismiss = { viewModel.openRecordVoice(false) },
-                    onSaveVoice = viewModel::addVoiceProfile
+                    onSaveVoice = viewModel::saveVoiceProfile,
+                    onDeleteVoice = viewModel::deleteVoiceProfile
                 )
             }
         }
@@ -496,6 +505,8 @@ private fun VoicesScreen(
     voices: List<VoiceProfile>,
     uiLanguage: StoryLanguage,
     onPlaySample: (String) -> Unit,
+    onEditVoice: (VoiceProfile) -> Unit,
+    onDeleteVoice: (String) -> Unit,
     onRecordNewVoice: () -> Unit
 ) {
     val colors = LocalSomniaColors.current
@@ -515,6 +526,7 @@ private fun VoicesScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clickable { onEditVoice(voice) }
                         .padding(vertical = 18.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -534,12 +546,22 @@ private fun VoicesScreen(
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (voice.sampleFilePath != null) {
                             QuietPillButton(
-                                text = if (isFa) "پخش نمونه" else "Play sample",
+                                text = if (isFa) "پخش" else "Play",
                                 onClick = { onPlaySample(voice.sampleFilePath) }
+                            )
+                        }
+                        QuietPillButton(
+                            text = if (isFa) "ویرایش" else "Edit",
+                            onClick = { onEditVoice(voice) }
+                        )
+                        if (voices.size > 1) {
+                            QuietPillButton(
+                                text = if (isFa) "حذف" else "Delete",
+                                onClick = { onDeleteVoice(voice.id) }
                             )
                         }
                         if (voice.isReady) {
@@ -568,6 +590,7 @@ private fun VoicesScreen(
 @Composable
 private fun MiniPlayerBar(
     story: Story,
+    playbackFraction: Float,
     voiceName: String,
     uiLanguage: StoryLanguage,
     isPlaying: Boolean,
@@ -578,6 +601,7 @@ private fun MiniPlayerBar(
     val isFa = uiLanguage == StoryLanguage.FA
     val mins = story.durationMinutes.toLocalizedDigits(uiLanguage)
     val unit = if (isFa) "دقیقه" else "min"
+    val activeScene = story.sceneAtFraction(playbackFraction)
 
     Surface(
         modifier = Modifier
@@ -594,10 +618,10 @@ private fun MiniPlayerBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             StoryIllustrationArtwork(
-                motif = story.illustration.motif,
+                motif = activeScene.motif,
                 size = 46.dp,
                 cornerRadius = 10.dp,
-                localImagePath = story.illustration.localImagePath
+                localImagePath = activeScene.localImagePath ?: story.illustration.localImagePath
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -652,12 +676,17 @@ private fun NowPlayingSheet(
     onSeekFraction: (Float) -> Unit,
     onCycleSleepTimer: () -> Unit,
     onSelectVoice: (String) -> Unit,
-    onGenerateAssets: () -> Unit
+    onGenerateAssets: () -> Unit,
+    onRegenerateCovers: () -> Unit
 ) {
     val colors = LocalSomniaColors.current
     val isFa = uiLanguage == StoryLanguage.FA
     val totalSeconds = (story.durationMinutes * 60).coerceAtLeast(60)
     val fraction = (elapsedSeconds.toFloat() / totalSeconds.toFloat()).coerceIn(0f, 1f)
+    val currentScene = story.sceneAtFraction(fraction)
+    val sceneCount = story.scenes.size.coerceAtLeast(1)
+    val sceneNumStr = (currentScene.index + 1).toLocalizedDigits(uiLanguage)
+    val totalScenesStr = sceneCount.toLocalizedDigits(uiLanguage)
     var showStoryText by remember { mutableStateOf(false) }
     var isVoicePickerOpen by remember { mutableStateOf(false) }
 
@@ -693,7 +722,7 @@ private fun NowPlayingSheet(
             color = colors.textSecondary
         )
 
-        Spacer(modifier = Modifier.height(28.dp))
+        Spacer(modifier = Modifier.height(24.dp))
 
         if (showStoryText) {
             Box(
@@ -706,17 +735,17 @@ private fun NowPlayingSheet(
                     .padding(20.dp)
             ) {
                 Text(
-                    text = story.text,
+                    text = currentScene.excerpt.ifBlank { story.text },
                     style = MaterialTheme.typography.bodyLarge,
                     color = colors.textPrimary
                 )
             }
         } else {
             StoryIllustrationArtwork(
-                motif = story.illustration.motif,
+                motif = currentScene.motif,
                 size = 220.dp,
                 cornerRadius = 36.dp,
-                localImagePath = story.illustration.localImagePath,
+                localImagePath = currentScene.localImagePath ?: story.illustration.localImagePath,
                 modifier = Modifier.clickable { showStoryText = true }
             )
         }
@@ -724,15 +753,18 @@ private fun NowPlayingSheet(
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = if (showStoryText) {
-                if (isFa) "نمایش تصویر قصه" else "Tap to view AI story illustration"
+                if (isFa) "صحنه $sceneNumStr از $totalScenesStr · نمایش تصویر قصه"
+                else "Scene $sceneNumStr of $totalScenesStr · Tap for cover"
             } else {
-                if (isFa) "تصویر هوش مصنوعی قصه (برای متن لمس کنید)" else "AI story illustration (tap for text)"
+                if (isFa) "تصویر صحنه $sceneNumStr از $totalScenesStr (برای متن این بخش لمس کنید)"
+                else "Scene $sceneNumStr of $totalScenesStr cover (tap for scene text)"
             },
             style = MaterialTheme.typography.labelMedium,
-            color = colors.textSecondary
+            color = colors.textSecondary,
+            textAlign = TextAlign.Center
         )
 
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(20.dp))
 
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -763,7 +795,7 @@ private fun NowPlayingSheet(
             }
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(18.dp))
 
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Row(
@@ -812,7 +844,7 @@ private fun NowPlayingSheet(
             }
         }
 
-        Spacer(modifier = Modifier.height(28.dp))
+        Spacer(modifier = Modifier.height(24.dp))
 
         val sleepLabel = if (sleepTimerMinutes == null) {
             if (isFa) "زمان‌بند خواب · خاموش" else "Sleep timer · Off"
@@ -830,22 +862,32 @@ private fun NowPlayingSheet(
             QuietPillButton(text = voicePillLabel, onClick = { isVoicePickerOpen = true })
         }
 
+        Spacer(modifier = Modifier.height(12.dp))
+
         val hasOmniAudioForActiveVoice = story.audioPathsByVoice.containsKey(activeVoiceId)
-        val hasLocalCover = story.illustration.localImagePath != null
-        if (!hasOmniAudioForActiveVoice || !hasLocalCover || isGenerating) {
-            Spacer(modifier = Modifier.height(12.dp))
-            val genLabel = if (isGenerating) {
-                if (isFa) "در حال ساخت صدا و تصویر با هوش مصنوعی..." else "Generating OmniVoice & AI cover..."
-            } else {
-                if (isFa) "ساخت خودکار صدا و تصویر (OmniVoice)" else "Generate OmniVoice audio & AI cover"
-            }
-            QuietPillButton(
-                text = genLabel,
-                onClick = { if (!isGenerating) onGenerateAssets() }
-            )
+        val regenCoversLabel = if (isGenerating) {
+            if (isFa) "در حال ساخت خودکار..." else "Generating..."
+        } else {
+            if (isFa) "ساخت مجدد تصاویر صحنه‌ها" else "Regenerate scene covers"
         }
 
-        Spacer(modifier = Modifier.height(28.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
+        ) {
+            QuietPillButton(
+                text = regenCoversLabel,
+                onClick = { if (!isGenerating) onRegenerateCovers() }
+            )
+            if (!hasOmniAudioForActiveVoice && !isGenerating) {
+                QuietPillButton(
+                    text = if (isFa) "ساخت صدا (OmniVoice)" else "Generate OmniVoice",
+                    onClick = onGenerateAssets
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
     }
 
     if (isVoicePickerOpen) {
@@ -1078,19 +1120,30 @@ private fun VoicePickerSheet(
 @Composable
 private fun RecordVoiceSheet(
     uiLanguage: StoryLanguage,
+    editingVoice: VoiceProfile?,
+    canDelete: Boolean,
     storage: SomniaStorage?,
     voiceRecorder: VoiceRecorderController?,
     onDismiss: () -> Unit,
-    onSaveVoice: (String, String, String?, Int) -> Unit
+    onSaveVoice: (String?, String, String, String?, Int) -> Unit,
+    onDeleteVoice: (String) -> Unit
 ) {
     val colors = LocalSomniaColors.current
     val isFa = uiLanguage == StoryLanguage.FA
-    var name by remember { mutableStateOf("") }
+    var name by remember(editingVoice?.id) {
+        mutableStateOf(editingVoice?.displayName(uiLanguage) ?: "")
+    }
     var isRecording by remember { mutableStateOf(false) }
     var recordingSeconds by remember { mutableIntStateOf(0) }
-    var recordedFilePath by remember { mutableStateOf<String?>(null) }
-    var recordedDurationSec by remember { mutableIntStateOf(10) }
-    val draftId = remember { "voice_${System.currentTimeMillis()}" }
+    var recordedFilePath by remember(editingVoice?.id) {
+        mutableStateOf(editingVoice?.sampleFilePath)
+    }
+    var recordedDurationSec by remember(editingVoice?.id) {
+        mutableIntStateOf(editingVoice?.sampleSeconds ?: 10)
+    }
+    val draftId = remember(editingVoice?.id) {
+        editingVoice?.id ?: "voice_${System.currentTimeMillis()}"
+    }
 
     val startMicRecording = {
         val outFile = storage?.newVoiceFile(draftId)
@@ -1144,7 +1197,11 @@ private fun RecordVoiceSheet(
             .padding(horizontal = 24.dp, vertical = 16.dp)
     ) {
         Text(
-            text = if (isFa) "ضبط یا انتخاب نمونه صدا (۱۰ ثانیه)" else "Record or import voice sample (10s)",
+            text = if (editingVoice != null) {
+                if (isFa) "ویرایش صدا و نمونه ضبط‌شده" else "Edit voice & sample"
+            } else {
+                if (isFa) "ضبط یا انتخاب نمونه صدا (۱۰ ثانیه)" else "Record or import voice sample (10s)"
+            },
             style = MaterialTheme.typography.titleLarge,
             color = colors.textPrimary
         )
@@ -1231,16 +1288,35 @@ private fun RecordVoiceSheet(
         Spacer(modifier = Modifier.height(20.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(onClick = onDismiss) {
-                Text(if (isFa) "انصراف" else "Cancel", color = colors.textSecondary)
+            if (editingVoice != null && canDelete) {
+                TextButton(onClick = { onDeleteVoice(editingVoice.id) }) {
+                    Text(if (isFa) "حذف صدا" else "Delete voice", color = colors.textSecondary)
+                }
+            } else {
+                Spacer(modifier = Modifier.width(8.dp))
             }
-            Spacer(modifier = Modifier.width(8.dp))
-            QuietPillButton(
-                text = if (isFa) "ذخیره صدا" else "Save voice",
-                onClick = { onSaveVoice(name, name, recordedFilePath, recordedDurationSec) }
-            )
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onDismiss) {
+                    Text(if (isFa) "انصراف" else "Cancel", color = colors.textSecondary)
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                QuietPillButton(
+                    text = if (isFa) "ذخیره صدا" else "Save voice",
+                    onClick = {
+                        onSaveVoice(
+                            editingVoice?.id,
+                            name,
+                            name,
+                            recordedFilePath,
+                            recordedDurationSec
+                        )
+                    }
+                )
+            }
         }
         Spacer(modifier = Modifier.height(16.dp))
     }
