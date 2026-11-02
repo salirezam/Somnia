@@ -35,10 +35,13 @@ data class Story(
     val text: String,
     val language: StoryLanguage,
     val durationMinutes: Int,
-    val defaultVoiceId: String,
+    val enabledVoiceIds: List<String>,
     val isAudioReady: Boolean,
     val illustration: StoryIllustration
-)
+) {
+    val defaultVoiceId: String
+        get() = enabledVoiceIds.firstOrNull() ?: "voice_dad"
+}
 
 data class PlaylistEntry(
     val storyId: String,

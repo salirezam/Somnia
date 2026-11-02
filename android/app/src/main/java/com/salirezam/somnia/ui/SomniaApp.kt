@@ -281,7 +281,9 @@ private fun StoriesScreen(
                 val isCurrent = story.id == activeStoryId
                 val minsText = story.durationMinutes.toLocalizedDigits(uiLanguage)
                 val durationUnit = if (isFa) "دقیقه" else "min"
-                val voiceName = resolveVoiceName(story.defaultVoiceId)
+                val voiceNames = story.enabledVoiceIds
+                    .ifEmpty { listOf(story.defaultVoiceId) }
+                    .joinToString(if (isFa) "، " else ", ") { resolveVoiceName(it) }
 
                 Column(
                     modifier = Modifier
@@ -314,7 +316,7 @@ private fun StoriesScreen(
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "$minsText $durationUnit  •  $voiceName",
+                        text = "$minsText $durationUnit  •  $voiceNames",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textSecondary
                     )
@@ -397,13 +399,21 @@ private fun PlaylistsScreen(
 
     val activeTarget = pickerTarget
     if (activeTarget != null) {
+        val targetPlaylist = playlists.find { it.id == activeTarget.first }
+        val targetStoryId = targetPlaylist?.entries?.getOrNull(activeTarget.second)?.storyId
+        val targetStory = storiesById[targetStoryId]
+        val availableVoices = if (targetStory != null) {
+            voices.filter { it.id in targetStory.enabledVoiceIds }.ifEmpty { voices }
+        } else {
+            voices
+        }
         ModalBottomSheet(
             onDismissRequest = { pickerTarget = null },
             containerColor = colors.surface,
             shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
         ) {
             VoicePickerSheet(
-                voices = voices,
+                voices = availableVoices,
                 selectedVoiceId = activeTarget.third,
                 uiLanguage = uiLanguage,
                 onSelectVoice = { chosenId ->
@@ -742,13 +752,14 @@ private fun NowPlayingSheet(
     }
 
     if (isVoicePickerOpen) {
+        val storyVoices = voices.filter { it.id in story.enabledVoiceIds }.ifEmpty { voices }
         ModalBottomSheet(
             onDismissRequest = { isVoicePickerOpen = false },
             containerColor = colors.surface,
             shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
         ) {
             VoicePickerSheet(
-                voices = voices,
+                voices = storyVoices,
                 selectedVoiceId = activeVoiceId,
                 uiLanguage = uiLanguage,
                 onSelectVoice = { chosenId ->
@@ -760,21 +771,19 @@ private fun NowPlayingSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AddStorySheet(
     uiLanguage: StoryLanguage,
     voices: List<VoiceProfile>,
     onDismiss: () -> Unit,
-    onSave: (String, String, StoryLanguage, String) -> Unit
+    onSave: (String, String, StoryLanguage, List<String>) -> Unit
 ) {
     val colors = LocalSomniaColors.current
     val isFa = uiLanguage == StoryLanguage.FA
     var title by remember { mutableStateOf("") }
     var text by remember { mutableStateOf("") }
     var storyLang by remember { mutableStateOf(uiLanguage) }
-    var selectedVoiceId by remember { mutableStateOf(voices.firstOrNull()?.id ?: "voice_dad") }
-    var isVoicePickerOpen by remember { mutableStateOf(false) }
+    var enabledVoiceIds by remember { mutableStateOf(voices.map { it.id }.toSet()) }
 
     Column(
         modifier = Modifier
@@ -812,17 +821,73 @@ private fun AddStorySheet(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Text(
+                text = if (isFa) "زبان قصه" else "Story language",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary
+            )
             QuietPillButton(
-                text = if (isFa) "زبان: ${storyLang.labelFa}" else "Language: ${storyLang.labelEn}",
+                text = if (isFa) storyLang.labelFa else storyLang.labelEn,
                 onClick = {
                     storyLang = if (storyLang == StoryLanguage.FA) StoryLanguage.EN else StoryLanguage.FA
                 }
             )
-            val currentVoice = voices.find { it.id == selectedVoiceId } ?: voices.first()
-            QuietPillButton(
-                text = currentVoice.displayName(uiLanguage),
-                onClick = { isVoicePickerOpen = true }
-            )
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+        Text(
+            text = if (isFa) {
+                "صداهای فعال (همه به‌طور پیش‌فرض فعال‌اند؛ برای رد کردن لمس کنید)"
+            } else {
+                "Voices (all enabled by default; tap to skip)"
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.textSecondary
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        HorizontalDivider(color = colors.divider, thickness = 1.dp)
+
+        voices.forEach { voice ->
+            val isEnabled = voice.id in enabledVoiceIds
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        enabledVoiceIds = if (isEnabled && enabledVoiceIds.size > 1) {
+                            enabledVoiceIds - voice.id
+                        } else {
+                            enabledVoiceIds + voice.id
+                        }
+                    }
+                    .padding(vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = voice.displayName(uiLanguage),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (isEnabled) colors.textPrimary else colors.textSecondary
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (isEnabled) {
+                            if (isFa) "فعال" else "Enabled"
+                        } else {
+                            if (isFa) "رد شده" else "Skipped"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isEnabled) colors.accent else colors.textSecondary
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(if (isEnabled) colors.accent else colors.divider)
+                    )
+                }
+            }
+            HorizontalDivider(color = colors.divider, thickness = 1.dp)
         }
 
         Spacer(modifier = Modifier.height(20.dp))
@@ -837,28 +902,13 @@ private fun AddStorySheet(
             Spacer(modifier = Modifier.width(8.dp))
             QuietPillButton(
                 text = if (isFa) "ذخیره قصه و ساخت تصویر" else "Save story & cover",
-                onClick = { onSave(title, text, storyLang, selectedVoiceId) }
-            )
-        }
-        Spacer(modifier = Modifier.height(16.dp))
-    }
-
-    if (isVoicePickerOpen) {
-        ModalBottomSheet(
-            onDismissRequest = { isVoicePickerOpen = false },
-            containerColor = colors.surface,
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
-        ) {
-            VoicePickerSheet(
-                voices = voices,
-                selectedVoiceId = selectedVoiceId,
-                uiLanguage = uiLanguage,
-                onSelectVoice = { chosenId ->
-                    selectedVoiceId = chosenId
-                    isVoicePickerOpen = false
+                onClick = {
+                    val orderedIds = voices.map { it.id }.filter { it in enabledVoiceIds }
+                    onSave(title, text, storyLang, orderedIds)
                 }
             )
         }
+        Spacer(modifier = Modifier.height(16.dp))
     }
 }
 

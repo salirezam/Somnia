@@ -40,17 +40,26 @@ class SomniaViewModelTest {
     }
 
     @Test
-    fun addingStoryCreatesIllustrationPrompt() {
+    fun addingStoryEnablesAllVoicesByDefaultAndRespectsSkippedVoices() {
         val vm = SomniaViewModel()
         val beforeCount = vm.state.value.stories.size
         vm.addStory(
             title = "قصه ماه",
             text = "ماه بالای درختان نقره‌ای می‌درخشید.",
-            language = StoryLanguage.FA,
-            voiceId = "voice_dad"
+            language = StoryLanguage.FA
         )
         assertEquals(beforeCount + 1, vm.state.value.stories.size)
-        val added = vm.state.value.stories.first()
-        assertTrue(added.illustration.prompt.contains("قصه ماه"))
+        val addedDefault = vm.state.value.stories.first()
+        assertEquals(vm.state.value.voices.size, addedDefault.enabledVoiceIds.size)
+        assertTrue(addedDefault.illustration.prompt.contains("قصه ماه"))
+
+        vm.addStory(
+            title = "قصه ستاره",
+            text = "ستاره کوچولو چشمک زد.",
+            language = StoryLanguage.FA,
+            enabledVoiceIds = listOf("voice_dad", "voice_mom")
+        )
+        val addedSkipped = vm.state.value.stories.first()
+        assertEquals(listOf("voice_dad", "voice_mom"), addedSkipped.enabledVoiceIds)
     }
 }

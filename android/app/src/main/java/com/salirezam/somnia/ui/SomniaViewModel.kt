@@ -145,7 +145,12 @@ class SomniaViewModel : ViewModel() {
         _state.update { it.copy(isRecordVoiceOpen = open) }
     }
 
-    fun addStory(title: String, text: String, language: StoryLanguage, voiceId: String) {
+    fun addStory(
+        title: String,
+        text: String,
+        language: StoryLanguage,
+        enabledVoiceIds: List<String> = _state.value.voices.map { it.id }
+    ) {
         val cleanTitle = title.trim()
         val cleanText = text.trim()
         if (cleanTitle.isEmpty() || cleanText.isEmpty()) return
@@ -154,6 +159,7 @@ class SomniaViewModel : ViewModel() {
         val motif = motifs[_state.value.stories.size % motifs.size]
         val wordCount = cleanText.split(Regex("\\s+")).size
         val estimatedMinutes = (wordCount / 110).coerceAtLeast(3)
+        val finalVoices = enabledVoiceIds.ifEmpty { _state.value.voices.map { it.id } }
 
         val newStory = Story(
             id = "story_${System.currentTimeMillis()}",
@@ -161,7 +167,7 @@ class SomniaViewModel : ViewModel() {
             text = cleanText,
             language = language,
             durationMinutes = estimatedMinutes,
-            defaultVoiceId = voiceId,
+            enabledVoiceIds = finalVoices,
             isAudioReady = false,
             illustration = StoryIllustration(
                 prompt = buildStoryIllustrationPrompt(cleanTitle, cleanText),
@@ -220,60 +226,63 @@ private fun initialVoices(): List<VoiceProfile> = listOf(
     )
 )
 
-private fun initialStories(): List<Story> = listOf(
-    Story(
-        id = "story_bunny",
-        title = "خرگوش کوچولو و ستاره نقره‌ای",
-        text = "یکی بود، یکی نبود. در جنگلی سبز و آرام، خرگوش کوچولویی به اسم پنبه زندگی می‌کرد. هر شب وقتی ماه بالا می‌آمد، پنبه به ستاره‌ی نقره‌ای بالای درخت بلوط نگاه می‌کرد و آرزوهای قشنگش را آهسته در گوش باد می‌گفت.",
-        language = StoryLanguage.FA,
-        durationMinutes = 15,
-        defaultVoiceId = "voice_dad",
-        isAudioReady = true,
-        illustration = StoryIllustration(
-            prompt = "Warm muted storybook watercolor of a sleeping little fox/bunny curled on moss under a crescent moon and silver stars",
-            motif = IllustrationMotif.SLEEPING_FOX
-        )
-    ),
-    Story(
-        id = "story_bear",
-        title = "سفر خرس خواب‌آلود به ماه",
-        text = "خرس کوچولو خمیازه‌ای کشید و شال‌گردن پشمی‌اش را دور گردنش پیچید. امشب قرار بود روی یک ابر نرم بنشیند و تا خود ماه سفر کند تا ببیند ماه شب‌ها چه لالایی‌ای می‌خواند.",
-        language = StoryLanguage.FA,
-        durationMinutes = 20,
-        defaultVoiceId = "voice_mom",
-        isAudioReady = true,
-        illustration = StoryIllustration(
-            prompt = "Warm muted bedtime storybook illustration of a sleepy brown bear resting on a soft cloud beneath the crescent moon",
-            motif = IllustrationMotif.MOON_BEAR
-        )
-    ),
-    Story(
-        id = "story_lullaby",
-        title = "افسانه لالایی شبانه",
-        text = "وقتی چراغ‌های اتاق خاموش می‌شوند و نسیم خنک شب از کنار پرده رد می‌شود، جغد مهربان روی شاخه‌ی بید می‌نشیند و آرام‌ترین لالایی جنگل را برای بچه‌ها می‌خواند.",
-        language = StoryLanguage.FA,
-        durationMinutes = 12,
-        defaultVoiceId = "voice_dad",
-        isAudioReady = false,
-        illustration = StoryIllustration(
-            prompt = "Soft storybook watercolor of a gentle owl perched on a willow branch at night with warm lantern light",
-            motif = IllustrationMotif.STARLIGHT_OWL
-        )
-    ),
-    Story(
-        id = "story_cotton_en",
-        title = "Cotton and the Quiet Forest",
-        text = "Once upon a time, in a quiet green forest, there lived a little bunny named Cotton. Every evening when the lamp was dimmed, the forest grew still and the silver stars came out one by one.",
-        language = StoryLanguage.EN,
-        durationMinutes = 10,
-        defaultVoiceId = "voice_dad",
-        isAudioReady = true,
-        illustration = StoryIllustration(
-            prompt = "Warm muted storybook watercolor of a white bunny resting under a starry night sky in a quiet forest",
-            motif = IllustrationMotif.SILVER_BUNNY
+private fun initialStories(): List<Story> {
+    val allVoices = listOf("voice_dad", "voice_mom", "voice_grandma")
+    return listOf(
+        Story(
+            id = "story_bunny",
+            title = "خرگوش کوچولو و ستاره نقره‌ای",
+            text = "یکی بود، یکی نبود. در جنگلی سبز و آرام، خرگوش کوچولویی به اسم پنبه زندگی می‌کرد. هر شب وقتی ماه بالا می‌آمد، پنبه به ستاره‌ی نقره‌ای بالای درخت بلوط نگاه می‌کرد و آرزوهای قشنگش را آهسته در گوش باد می‌گفت.",
+            language = StoryLanguage.FA,
+            durationMinutes = 15,
+            enabledVoiceIds = allVoices,
+            isAudioReady = true,
+            illustration = StoryIllustration(
+                prompt = "Warm muted storybook watercolor of a sleeping little fox/bunny curled on moss under a crescent moon and silver stars",
+                motif = IllustrationMotif.SLEEPING_FOX
+            )
+        ),
+        Story(
+            id = "story_bear",
+            title = "سفر خرس خواب‌آلود به ماه",
+            text = "خرس کوچولو خمیازه‌ای کشید و شال‌گردن پشمی‌اش را دور گردنش پیچید. امشب قرار بود روی یک ابر نرم بنشیند و تا خود ماه سفر کند تا ببیند ماه شب‌ها چه لالایی‌ای می‌خواند.",
+            language = StoryLanguage.FA,
+            durationMinutes = 20,
+            enabledVoiceIds = listOf("voice_mom", "voice_dad"),
+            isAudioReady = true,
+            illustration = StoryIllustration(
+                prompt = "Warm muted bedtime storybook illustration of a sleepy brown bear resting on a soft cloud beneath the crescent moon",
+                motif = IllustrationMotif.MOON_BEAR
+            )
+        ),
+        Story(
+            id = "story_lullaby",
+            title = "افسانه لالایی شبانه",
+            text = "وقتی چراغ‌های اتاق خاموش می‌شوند و نسیم خنک شب از کنار پرده رد می‌شود، جغد مهربان روی شاخه‌ی بید می‌نشیند و آرام‌ترین لالایی جنگل را برای بچه‌ها می‌خواند.",
+            language = StoryLanguage.FA,
+            durationMinutes = 12,
+            enabledVoiceIds = allVoices,
+            isAudioReady = false,
+            illustration = StoryIllustration(
+                prompt = "Soft storybook watercolor of a gentle owl perched on a willow branch at night with warm lantern light",
+                motif = IllustrationMotif.STARLIGHT_OWL
+            )
+        ),
+        Story(
+            id = "story_cotton_en",
+            title = "Cotton and the Quiet Forest",
+            text = "Once upon a time, in a quiet green forest, there lived a little bunny named Cotton. Every evening when the lamp was dimmed, the forest grew still and the silver stars came out one by one.",
+            language = StoryLanguage.EN,
+            durationMinutes = 10,
+            enabledVoiceIds = allVoices,
+            isAudioReady = true,
+            illustration = StoryIllustration(
+                prompt = "Warm muted storybook watercolor of a white bunny resting under a starry night sky in a quiet forest",
+                motif = IllustrationMotif.SILVER_BUNNY
+            )
         )
     )
-)
+}
 
 private fun initialPlaylists(): List<Playlist> = listOf(
     Playlist(
