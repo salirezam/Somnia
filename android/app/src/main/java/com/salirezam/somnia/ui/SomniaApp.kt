@@ -137,6 +137,7 @@ fun SomniaApp(
                     SomniaTab.STORIES -> StoriesScreen(
                         stories = state.stories,
                         activeStoryId = state.activeStoryId,
+                        generatingStoryIds = state.generatingStoryIds,
                         uiLanguage = state.uiLanguage,
                         resolveVoiceName = { id -> state.voiceById(id).displayName(state.uiLanguage) },
                         onStoryClick = { story -> viewModel.playStory(story) },
@@ -179,6 +180,7 @@ fun SomniaApp(
                     voiceName = activeVoice.displayName(state.uiLanguage),
                     uiLanguage = state.uiLanguage,
                     isPlaying = state.isPlaying,
+                    isGenerating = activeStory.id in state.generatingStoryIds,
                     elapsedSeconds = state.elapsedSeconds,
                     sleepTimerMinutes = state.sleepTimerMinutes,
                     onClose = { viewModel.openPlayerSheet(false) },
@@ -186,7 +188,8 @@ fun SomniaApp(
                     onSeekBy = viewModel::seekBySeconds,
                     onSeekFraction = viewModel::seekToFraction,
                     onCycleSleepTimer = viewModel::cycleSleepTimer,
-                    onSelectVoice = viewModel::selectActiveVoice
+                    onSelectVoice = viewModel::selectActiveVoice,
+                    onGenerateAssets = { viewModel.generateStoryAssets(activeStory.id) }
                 )
             }
         }
@@ -300,6 +303,7 @@ private fun SomniaHeader(
 private fun StoriesScreen(
     stories: List<Story>,
     activeStoryId: String,
+    generatingStoryIds: Set<String>,
     uiLanguage: StoryLanguage,
     resolveVoiceName: (String) -> String,
     onStoryClick: (Story) -> Unit,
@@ -314,11 +318,17 @@ private fun StoriesScreen(
         LazyColumn(modifier = Modifier.weight(1f)) {
             items(stories, key = { it.id }) { story ->
                 val isCurrent = story.id == activeStoryId
+                val isGenerating = story.id in generatingStoryIds
                 val minsText = story.durationMinutes.toLocalizedDigits(uiLanguage)
                 val durationUnit = if (isFa) "دقیقه" else "min"
                 val voiceNames = story.enabledVoiceIds
                     .ifEmpty { listOf(story.defaultVoiceId) }
                     .joinToString(if (isFa) "، " else ", ") { resolveVoiceName(it) }
+                val metaLine = if (isGenerating) {
+                    if (isFa) "در حال ساخت خودکار صدا و تصویر..." else "Generating OmniVoice audio & cover..."
+                } else {
+                    "$minsText $durationUnit  •  $voiceNames"
+                }
 
                 Column(
                     modifier = Modifier
@@ -330,13 +340,13 @@ private fun StoriesScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (story.isAudioReady || isCurrent) {
+                        if (story.isAudioReady || isCurrent || isGenerating) {
                             Box(
                                 modifier = Modifier
                                     .size(9.dp)
                                     .clip(CircleShape)
                                     .background(
-                                        if (isCurrent) colors.accent
+                                        if (isCurrent || isGenerating) colors.accent
                                         else colors.accent.copy(alpha = 0.55f)
                                     )
                             )
@@ -351,9 +361,9 @@ private fun StoriesScreen(
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "$minsText $durationUnit  •  $voiceNames",
+                        text = metaLine,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textSecondary
+                        color = if (isGenerating) colors.accent else colors.textSecondary
                     )
                 }
                 HorizontalDivider(color = colors.divider, thickness = 1.dp)
@@ -633,6 +643,7 @@ private fun NowPlayingSheet(
     voiceName: String,
     uiLanguage: StoryLanguage,
     isPlaying: Boolean,
+    isGenerating: Boolean,
     elapsedSeconds: Int,
     sleepTimerMinutes: Int?,
     onClose: () -> Unit,
@@ -640,7 +651,8 @@ private fun NowPlayingSheet(
     onSeekBy: (Int) -> Unit,
     onSeekFraction: (Float) -> Unit,
     onCycleSleepTimer: () -> Unit,
-    onSelectVoice: (String) -> Unit
+    onSelectVoice: (String) -> Unit,
+    onGenerateAssets: () -> Unit
 ) {
     val colors = LocalSomniaColors.current
     val isFa = uiLanguage == StoryLanguage.FA
@@ -816,6 +828,21 @@ private fun NowPlayingSheet(
         ) {
             QuietPillButton(text = sleepLabel, onClick = onCycleSleepTimer)
             QuietPillButton(text = voicePillLabel, onClick = { isVoicePickerOpen = true })
+        }
+
+        val hasOmniAudioForActiveVoice = story.audioPathsByVoice.containsKey(activeVoiceId)
+        val hasLocalCover = story.illustration.localImagePath != null
+        if (!hasOmniAudioForActiveVoice || !hasLocalCover || isGenerating) {
+            Spacer(modifier = Modifier.height(12.dp))
+            val genLabel = if (isGenerating) {
+                if (isFa) "در حال ساخت صدا و تصویر با هوش مصنوعی..." else "Generating OmniVoice & AI cover..."
+            } else {
+                if (isFa) "ساخت خودکار صدا و تصویر (OmniVoice)" else "Generate OmniVoice audio & AI cover"
+            }
+            QuietPillButton(
+                text = genLabel,
+                onClick = { if (!isGenerating) onGenerateAssets() }
+            )
         }
 
         Spacer(modifier = Modifier.height(28.dp))

@@ -1,6 +1,7 @@
 package com.salirezam.somnia.ui
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import com.salirezam.somnia.data.SomniaStorage
 import com.salirezam.somnia.model.IllustrationMotif
 import com.salirezam.somnia.model.Playlist
@@ -10,11 +11,14 @@ import com.salirezam.somnia.model.StoryIllustration
 import com.salirezam.somnia.model.StoryLanguage
 import com.salirezam.somnia.model.VoiceProfile
 import com.salirezam.somnia.model.buildStoryIllustrationPrompt
+import com.salirezam.somnia.network.SomniaCloudGenerator
 import com.salirezam.somnia.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
 
 enum class SomniaTab {
     STORIES,
@@ -37,6 +41,7 @@ data class SomniaUiState(
     val elapsedSeconds: Int = 0,
     val sleepTimerMinutes: Int? = 20,
     val sleepTimerRemainingSeconds: Int? = 20 * 60,
+    val generatingStoryIds: Set<String> = emptySet(),
     val isPlayerSheetOpen: Boolean = false,
     val isAddStoryOpen: Boolean = false,
     val isRecordVoiceOpen: Boolean = false,
@@ -59,6 +64,7 @@ class SomniaViewModel : ViewModel() {
     private val _state = MutableStateFlow(SomniaUiState())
     val state: StateFlow<SomniaUiState> = _state.asStateFlow()
     private var storage: SomniaStorage? = null
+    private val cloudGenerator = SomniaCloudGenerator()
 
     fun attachStorage(somniaStorage: SomniaStorage) {
         if (storage != null) return
@@ -290,6 +296,78 @@ class SomniaViewModel : ViewModel() {
             current.copy(
                 stories = listOf(newStory) + current.stories,
                 isAddStoryOpen = false
+            )
+        }
+        if (storage != null) {
+            generateStoryAssets(newStory.id)
+        }
+    }
+
+    fun generateStoryAssets(storyId: String) {
+        val somniaStorage = storage ?: return
+        val story = _state.value.stories.find { it.id == storyId } ?: return
+        if (storyId in _state.value.generatingStoryIds) return
+
+        _state.update { it.copy(generatingStoryIds = it.generatingStoryIds + storyId) }
+
+        viewModelScope.launch {
+            try {
+                // 1. Generate AI bedtime cover image if not already downloaded
+                val currentCoverPath = story.illustration.localImagePath
+                if (currentCoverPath == null || !File(currentCoverPath).exists()) {
+                    val coverFile = File(somniaStorage.coversDir, "cover_${story.id}.jpg")
+                    val coverOk = cloudGenerator.generateCoverImage(story.illustration.prompt, coverFile)
+                    if (coverOk) {
+                        updateStoryById(storyId) { s ->
+                            s.copy(illustration = s.illustration.copy(localImagePath = coverFile.absolutePath))
+                        }
+                    }
+                }
+
+                // 2. Generate OmniVoice audio for every enabled voice
+                val latestStory = _state.value.stories.find { it.id == storyId } ?: return@launch
+                val voicesMap = _state.value.voices.associateBy { it.id }
+                val refText = if (latestStory.language == StoryLanguage.FA) {
+                    SomniaCloudGenerator.DEFAULT_REF_TEXT_FA
+                } else {
+                    SomniaCloudGenerator.DEFAULT_REF_TEXT_EN
+                }
+
+                for (voiceId in latestStory.enabledVoiceIds) {
+                    val existingPath = latestStory.audioPathsByVoice[voiceId]
+                    if (existingPath != null && File(existingPath).exists()) continue
+
+                    val voiceProfile = voicesMap[voiceId]
+                    val sampleFile = voiceProfile?.sampleFilePath?.let { File(it) }?.takeIf { it.exists() }
+                    val destAudio = File(somniaStorage.audioDir, "${story.id}_${voiceId}.wav")
+
+                    val audioOk = cloudGenerator.generateStoryAudio(
+                        storyText = latestStory.text,
+                        language = latestStory.language,
+                        voiceSampleFile = sampleFile,
+                        refText = refText,
+                        destAudioFile = destAudio
+                    )
+                    if (audioOk) {
+                        updateStoryById(storyId) { s ->
+                            val updatedMap = s.audioPathsByVoice + (voiceId to destAudio.absolutePath)
+                            s.copy(
+                                audioPathsByVoice = updatedMap,
+                                isAudioReady = true
+                            )
+                        }
+                    }
+                }
+            } finally {
+                _state.update { it.copy(generatingStoryIds = it.generatingStoryIds - storyId) }
+            }
+        }
+    }
+
+    private fun updateStoryById(storyId: String, transform: (Story) -> Story) {
+        updateAndPersist { current ->
+            current.copy(
+                stories = current.stories.map { s -> if (s.id == storyId) transform(s) else s }
             )
         }
     }
