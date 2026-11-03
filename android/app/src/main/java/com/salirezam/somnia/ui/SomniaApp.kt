@@ -76,6 +76,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.salirezam.somnia.audio.VoiceRecorderController
 import com.salirezam.somnia.data.SomniaStorage
 import com.salirezam.somnia.model.CoverEngine
@@ -916,6 +917,7 @@ private fun NowPlayingSheet(
     val sceneNumStr = (currentScene.index + 1).toLocalizedDigits(uiLanguage)
     val totalScenesStr = sceneCount.toLocalizedDigits(uiLanguage)
     var showStoryText by remember { mutableStateOf(false) }
+    var showFullStoryText by remember { mutableStateOf(true) }
     var isVoicePickerOpen by remember { mutableStateOf(false) }
     var isOptionsMenuOpen by remember { mutableStateOf(false) }
     var confirmTarget by remember { mutableStateOf<RegenerateConfirmTarget?>(null) }
@@ -1071,35 +1073,105 @@ private fun NowPlayingSheet(
         Spacer(modifier = Modifier.height(24.dp))
 
         if (showStoryText) {
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(210.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(colors.background.copy(alpha = 0.55f))
-                    .clickable { showStoryText = false }
-                    .verticalScroll(rememberScrollState())
-                    .padding(20.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(colors.background.copy(alpha = 0.60f))
+                    .border(1.dp, colors.divider, RoundedCornerShape(20.dp))
+                    .padding(14.dp)
             ) {
-                Text(
-                    text = currentScene.excerpt.ifBlank { story.text },
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = colors.textPrimary
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (showFullStoryText) colors.accent else colors.surface)
+                                .clickable { showFullStoryText = true }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = if (isFa) "متن کامل قصه" else "Full Story",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (showFullStoryText) colors.onAccent else colors.textSecondary
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (!showFullStoryText) colors.accent else colors.surface)
+                                .clickable { showFullStoryText = false }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = if (isFa) "بخش صحنه $sceneNumStr" else "Scene $sceneNumStr",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (!showFullStoryText) colors.onAccent else colors.textSecondary
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = { showStoryText = false },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = if (isFa) "نمایش تصویر قصه" else "View Cover",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(240.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                ) {
+                    val displayText = if (showFullStoryText) {
+                        story.text.ifBlank { currentScene.excerpt }
+                    } else {
+                        currentScene.excerpt.ifBlank { story.text }
+                    }
+                    Text(
+                        text = displayText,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            lineHeight = 28.sp
+                        ),
+                        color = colors.textPrimary
+                    )
+                }
             }
+
             if (!isGenerating) {
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    QuietPillButton(
+                        text = if (isFa) "نمایش تصویر قصه" else "Show Artwork",
+                        onClick = { showStoryText = false }
+                    )
                     QuietPillButton(
                         text = if (isFa) "ویرایش متن قصه" else "Edit Story",
                         onClick = onEditStory
                     )
                     if (story.language == StoryLanguage.FA) {
                         QuietPillButton(
-                            text = if (isFa) "اعراب‌گذاری هوشمند (Google AI)" else "AI Vocalize",
+                            text = if (isFa) "اعراب‌گذاری هوشمند" else "AI Vocalize",
                             onClick = {
                                 apiKeyDraft = geminiApiKey
                                 chosenVoiceEngine = selectedVoiceEngine
@@ -1157,11 +1229,11 @@ private fun NowPlayingSheet(
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = if (showStoryText) {
-                if (isFa) "صحنه $sceneNumStr از $totalScenesStr · نمایش تصویر قصه"
-                else "Scene $sceneNumStr of $totalScenesStr · Tap for cover"
+                if (isFa) "در حال مطالعه متن قصه · صحنه $sceneNumStr از $totalScenesStr"
+                else "Reading story text · Scene $sceneNumStr of $totalScenesStr"
             } else {
-                if (isFa) "تصویر صحنه $sceneNumStr از $totalScenesStr (برای متن این بخش لمس کنید)"
-                else "Scene $sceneNumStr of $totalScenesStr cover (tap for scene text)"
+                if (isFa) "تصویر صحنه $sceneNumStr از $totalScenesStr (برای مطالعه متن قصه لمس کنید)"
+                else "Scene $sceneNumStr of $totalScenesStr cover (tap to read story text)"
             },
             style = MaterialTheme.typography.labelMedium,
             color = colors.textSecondary,
