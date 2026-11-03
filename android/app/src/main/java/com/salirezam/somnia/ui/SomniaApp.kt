@@ -28,16 +28,29 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Forward10
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.MicNone
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.QueueMusic
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Replay10
+import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -246,6 +259,20 @@ fun SomniaApp(
                     },
                     onRegenerateCovers = { engine ->
                         viewModel.regenerateStoryCovers(activeStory.id, engine)
+                    },
+                    onSaveVoiceGeminiId = { voiceId, geminiId ->
+                        val v = state.voices.find { it.id == voiceId }
+                        if (v != null) {
+                            viewModel.saveVoiceProfile(
+                                existingId = v.id,
+                                nameFa = v.nameFa,
+                                nameEn = v.nameEn,
+                                sampleFilePath = v.sampleFilePath,
+                                sampleSeconds = v.sampleSeconds,
+                                moodSamples = v.moodSamples,
+                                geminiVoiceId = geminiId
+                            )
+                        }
                     },
                     onVocalizeStoryText = { apiKey, alsoRegenVoice, engine ->
                         viewModel.vocalizeStoryText(activeStory.id, apiKey, alsoRegenVoice, engine)
@@ -906,6 +933,7 @@ private fun NowPlayingSheet(
     onRegenerateVoice: (List<String>, VoiceEngine, String) -> Unit,
     onRegenerateCovers: (CoverEngine) -> Unit,
     onVocalizeStoryText: (String, Boolean, VoiceEngine) -> Unit,
+    onSaveVoiceGeminiId: (String, String) -> Unit = { _, _ -> },
     canDeleteStory: Boolean,
     onEditStory: () -> Unit,
     onDeleteStory: () -> Unit
@@ -937,6 +965,9 @@ private fun NowPlayingSheet(
     var apiKeyDraft by remember(geminiApiKey) {
         mutableStateOf(geminiApiKey)
     }
+    var chosenVoiceGeminiVoiceId by remember(activeVoiceId) {
+        mutableStateOf(voices.find { it.id == activeVoiceId }?.geminiVoiceId ?: "")
+    }
     var alsoRegenVoiceAfterVocalize by remember {
         mutableStateOf(true)
     }
@@ -966,12 +997,22 @@ private fun NowPlayingSheet(
                 DropdownMenu(
                     expanded = isOptionsMenuOpen,
                     onDismissRequest = { isOptionsMenuOpen = false },
-                    modifier = Modifier.background(colors.surface)
+                    modifier = Modifier
+                        .background(colors.surface)
+                        .clip(RoundedCornerShape(16.dp))
                 ) {
                     DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        },
                         text = {
                             Text(
-                                text = if (isFa) "ویرایش متن و مشخصات قصه..." else "Edit story title & text...",
+                                text = if (isFa) "ویرایش قصه" else "Edit Story",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.textPrimary
                             )
@@ -982,11 +1023,66 @@ private fun NowPlayingSheet(
                             onEditStory()
                         }
                     )
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.GraphicEq,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = if (isFa) "تولید مجدد صدا" else "Regenerate Voice",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textPrimary
+                            )
+                        },
+                        enabled = !isGenerating,
+                        onClick = {
+                            isOptionsMenuOpen = false
+                            selectedRegenVoiceIds = setOf(activeVoiceId)
+                            chosenVoiceEngine = selectedVoiceEngine
+                            confirmTarget = RegenerateConfirmTarget.VOICE
+                        }
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Image,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = if (isFa) "تولید مجدد تصاویر صحنه‌ها" else "Regenerate Scene Covers",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textPrimary
+                            )
+                        },
+                        enabled = !isGenerating,
+                        onClick = {
+                            isOptionsMenuOpen = false
+                            chosenCoverEngine = selectedCoverEngine
+                            confirmTarget = RegenerateConfirmTarget.COVERS
+                        }
+                    )
                     if (story.language == StoryLanguage.FA) {
                         DropdownMenuItem(
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.TextFields,
+                                    contentDescription = null,
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            },
                             text = {
                                 Text(
-                                    text = if (isFa) "اعراب‌گذاری هوشمند متن (Google AI)..." else "Vocalize Persian text (Google AI)...",
+                                    text = if (isFa) "اعراب‌گذاری متن (Google AI)" else "Vocalize Text (Google AI)",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.textPrimary
                                 )
@@ -1000,44 +1096,22 @@ private fun NowPlayingSheet(
                             }
                         )
                     }
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = if (isFa) "ساخت مجدد تصاویر صحنه‌ها..." else "Regenerate scene covers...",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.textPrimary
-                            )
-                        },
-                        enabled = !isGenerating,
-                        onClick = {
-                            isOptionsMenuOpen = false
-                            chosenCoverEngine = selectedCoverEngine
-                            confirmTarget = RegenerateConfirmTarget.COVERS
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = if (isFa) "ساخت مجدد صدای قصه..." else "Regenerate voice audio...",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.textPrimary
-                            )
-                        },
-                        enabled = !isGenerating,
-                        onClick = {
-                            isOptionsMenuOpen = false
-                            selectedRegenVoiceIds = setOf(activeVoiceId)
-                            chosenVoiceEngine = selectedVoiceEngine
-                            confirmTarget = RegenerateConfirmTarget.VOICE
-                        }
-                    )
                     if (canDeleteStory) {
+                        HorizontalDivider(color = colors.divider, thickness = 0.5.dp)
                         DropdownMenuItem(
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            },
                             text = {
                                 Text(
-                                    text = if (isFa) "حذف قصه..." else "Delete story...",
+                                    text = if (isFa) "حذف قصه" else "Delete Story",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.textSecondary
+                                    color = MaterialTheme.colorScheme.error
                                 )
                             },
                             enabled = !isGenerating,
@@ -1448,40 +1522,63 @@ private fun NowPlayingSheet(
                             color = colors.textSecondary
                         )
                         Spacer(modifier = Modifier.height(10.dp))
-                        HorizontalDivider(color = colors.divider, thickness = 1.dp)
 
                         CoverEngine.entries.forEach { engine ->
                             val isSelected = engine == chosenCoverEngine
+                            val engineIcon = when (engine) {
+                                CoverEngine.SOMNIA_CARTOON -> Icons.Outlined.Palette
+                                CoverEngine.POLLINATIONS_AI -> Icons.Outlined.Image
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .padding(vertical = 4.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (isSelected) colors.accent.copy(alpha = 0.12f) else colors.background.copy(alpha = 0.45f))
+                                    .border(
+                                        width = if (isSelected) 1.5.dp else 1.dp,
+                                        color = if (isSelected) colors.accent else colors.divider,
+                                        shape = RoundedCornerShape(14.dp)
+                                    )
                                     .clickable { chosenCoverEngine = engine }
-                                    .padding(vertical = 10.dp),
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = engine.displayName(uiLanguage),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = if (isSelected) colors.accent else colors.textPrimary
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = engineIcon,
+                                        contentDescription = null,
+                                        tint = if (isSelected) colors.accent else colors.textSecondary,
+                                        modifier = Modifier.size(24.dp)
                                     )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = engine.description(uiLanguage),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = colors.textSecondary
-                                    )
+                                    Column {
+                                        Text(
+                                            text = engine.displayName(uiLanguage),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = if (isSelected) colors.accent else colors.textPrimary
+                                        )
+                                        Text(
+                                            text = engine.description(uiLanguage),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textSecondary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .size(14.dp)
-                                        .clip(CircleShape)
-                                        .background(if (isSelected) colors.accent else colors.divider)
+                                Icon(
+                                    imageVector = if (isSelected) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                                    contentDescription = null,
+                                    tint = if (isSelected) colors.accent else colors.divider,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
-                            HorizontalDivider(color = colors.divider, thickness = 1.dp)
                         }
                     }
                 } else {
@@ -1496,40 +1593,67 @@ private fun NowPlayingSheet(
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textSecondary
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        HorizontalDivider(color = colors.divider, thickness = 1.dp)
+                        Spacer(modifier = Modifier.height(8.dp))
 
                         VoiceEngine.entries.forEach { engine ->
                             val isSelected = engine == chosenVoiceEngine
+                            val engineIcon = when (engine) {
+                                VoiceEngine.OMNIVOICE -> Icons.Outlined.RecordVoiceOver
+                                VoiceEngine.POCKET_TTS_FARSI -> Icons.Outlined.Bolt
+                                VoiceEngine.GEMINI_FLASH_TTS -> Icons.Outlined.AutoAwesome
+                                VoiceEngine.GOOGLE_TTS -> Icons.AutoMirrored.Outlined.VolumeUp
+                                VoiceEngine.LOCAL_SAMPLE -> Icons.Outlined.MicNone
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .padding(vertical = 4.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (isSelected) colors.accent.copy(alpha = 0.12f) else colors.background.copy(alpha = 0.45f))
+                                    .border(
+                                        width = if (isSelected) 1.5.dp else 1.dp,
+                                        color = if (isSelected) colors.accent else colors.divider,
+                                        shape = RoundedCornerShape(14.dp)
+                                    )
                                     .clickable { chosenVoiceEngine = engine }
-                                    .padding(vertical = 8.dp),
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = engine.displayName(uiLanguage),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = if (isSelected) colors.accent else colors.textPrimary
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = engineIcon,
+                                        contentDescription = null,
+                                        tint = if (isSelected) colors.accent else colors.textSecondary,
+                                        modifier = Modifier.size(24.dp)
                                     )
-                                    Text(
-                                        text = engine.description(uiLanguage),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = colors.textSecondary
-                                    )
+                                    Column {
+                                        Text(
+                                            text = engine.displayName(uiLanguage),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = if (isSelected) colors.accent else colors.textPrimary
+                                        )
+                                        Text(
+                                            text = engine.description(uiLanguage),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textSecondary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .size(14.dp)
-                                        .clip(CircleShape)
-                                        .background(if (isSelected) colors.accent else colors.divider)
+                                Icon(
+                                    imageVector = if (isSelected) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                                    contentDescription = null,
+                                    tint = if (isSelected) colors.accent else colors.divider,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
-                            HorizontalDivider(color = colors.divider, thickness = 1.dp)
                         }
 
                         if (chosenVoiceEngine == VoiceEngine.GEMINI_FLASH_TTS) {
@@ -1539,10 +1663,19 @@ private fun NowPlayingSheet(
                                 onApiKeyChange = { apiKeyDraft = it },
                                 uiLanguage = uiLanguage
                             )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            GeminiVoiceReplicationGuide(
+                                voiceId = chosenVoiceGeminiVoiceId,
+                                onVoiceIdChange = {
+                                    chosenVoiceGeminiVoiceId = it
+                                    onSaveVoiceGeminiId(activeVoiceId, it)
+                                },
+                                uiLanguage = uiLanguage
+                            )
                             Spacer(modifier = Modifier.height(6.dp))
                         }
 
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(14.dp))
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1551,9 +1684,9 @@ private fun NowPlayingSheet(
                         ) {
                             Text(
                                 text = if (isFa) {
-                                    "۲. کدام صدا ساخته شود؟"
+                                    "۲. انتخاب گوینده برای ساخت صدا:"
                                 } else {
-                                    "2. Which voice(s) to generate?"
+                                    "2. Select voice narrator(s):"
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.textSecondary,
@@ -1582,14 +1715,21 @@ private fun NowPlayingSheet(
                                 }
                             }
                         }
-                        Spacer(modifier = Modifier.height(4.dp))
-                        HorizontalDivider(color = colors.divider, thickness = 1.dp)
+                        Spacer(modifier = Modifier.height(6.dp))
 
                         candidateVoices.forEach { voice ->
                             val isChosen = voice.id in selectedRegenVoiceIds
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .padding(vertical = 3.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (isChosen) colors.accent.copy(alpha = 0.10f) else colors.background.copy(alpha = 0.35f))
+                                    .border(
+                                        width = if (isChosen) 1.5.dp else 1.dp,
+                                        color = if (isChosen) colors.accent else colors.divider,
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
                                     .clickable {
                                         selectedRegenVoiceIds = if (isChosen && selectedRegenVoiceIds.size > 1) {
                                             selectedRegenVoiceIds - voice.id
@@ -1597,23 +1737,33 @@ private fun NowPlayingSheet(
                                             selectedRegenVoiceIds + voice.id
                                         }
                                     }
-                                    .padding(vertical = 10.dp),
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = voice.displayName(uiLanguage),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = if (isChosen) colors.accent else colors.textPrimary
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .size(14.dp)
-                                        .clip(CircleShape)
-                                        .background(if (isChosen) colors.accent else colors.divider)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.RecordVoiceOver,
+                                        contentDescription = null,
+                                        tint = if (isChosen) colors.accent else colors.textSecondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        text = voice.displayName(uiLanguage),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (isChosen) colors.accent else colors.textPrimary
+                                    )
+                                }
+                                Icon(
+                                    imageVector = if (isChosen) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                                    contentDescription = null,
+                                    tint = if (isChosen) colors.accent else colors.divider,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
-                            HorizontalDivider(color = colors.divider, thickness = 1.dp)
                         }
                     }
                 }
@@ -2409,17 +2559,10 @@ private fun RecordVoiceSheet(
 
         if (voiceEngine == VoiceEngine.GEMINI_FLASH_TTS) {
             Spacer(modifier = Modifier.height(10.dp))
-            OutlinedTextField(
-                value = geminiVoiceId,
-                onValueChange = { geminiVoiceId = it },
-                label = {
-                    Text(if (isFa) "شناسه صدای شبیه‌سازی گوگل (Gemini Voice ID - اختیاری)" else "Google Gemini Voice ID (Optional)")
-                },
-                placeholder = {
-                    Text(if (isFa) "خالی = استفاده خودکار از گوینده پیش‌فرض" else "Blank = use expressive default narrator")
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+            GeminiVoiceReplicationGuide(
+                voiceId = geminiVoiceId,
+                onVoiceIdChange = { geminiVoiceId = it },
+                uiLanguage = uiLanguage
             )
         }
 
@@ -2912,6 +3055,123 @@ private fun GeminiApiKeyInputWithGuide(
                 ) {
                     Text(
                         text = if (isFa) "🔗 باز کردن صفحه دریافت کلید در گوگل" else "🔗 Open Google AI Studio",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onAccent
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GeminiVoiceReplicationGuide(
+    voiceId: String,
+    onVoiceIdChange: (String) -> Unit,
+    uiLanguage: StoryLanguage,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalSomniaColors.current
+    val isFa = uiLanguage == StoryLanguage.FA
+    val uriHandler = LocalUriHandler.current
+    var isGuideExpanded by remember { mutableStateOf(false) }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = voiceId,
+            onValueChange = onVoiceIdChange,
+            label = {
+                Text(
+                    text = if (isFa) "شناسه شبیه‌سازی صدای جمینای (Gemini Voice ID)" else "Gemini Voice ID",
+                    color = colors.textSecondary
+                )
+            },
+            placeholder = {
+                Text(
+                    text = if (isFa) "شروع با voice_... (یا خالی برای گوینده پیش‌فرض)" else "e.g. voice_... (or blank for default)",
+                    color = colors.textSecondary.copy(alpha = 0.6f)
+                )
+            },
+            trailingIcon = {
+                if (voiceId.isNotEmpty()) {
+                    IconButton(onClick = { onVoiceIdChange("") }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "Clear",
+                            tint = colors.textSecondary
+                        )
+                    }
+                }
+            },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Instructional Guide Box
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.background.copy(alpha = 0.55f))
+                .border(1.dp, colors.divider, RoundedCornerShape(12.dp))
+                .padding(12.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { isGuideExpanded = !isGuideExpanded },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isFa) "🎙️ راهنمای شبیه‌سازی صدای شما در Google AI Studio" else "🎙️ How to replicate your voice in Gemini",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.accent
+                )
+                Text(
+                    text = if (isGuideExpanded) "▲" else "▼",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
+                )
+            }
+
+            if (isGuideExpanded) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = if (isFa) {
+                        "۱. دکمه زیر را لمس کنید تا صفحه تولید صدای گوگل باز شود.\n" +
+                        "۲. وارد حساب گوگل شده و گزینه «Create Replicated Voice» را انتخاب کنید.\n" +
+                        "۳. یک نمونه کوتاه از صدای خود را ضبط کرده و متن تأیید رضایت را بخوانید.\n" +
+                        "۴. شناسه ساخته‌شده (شروع با voice_...) را کپی کرده و در کادر بالا قرار دهید.\n" +
+                        "• در صورت خالی گذاشتن، جمینای با گوینده استاندارد استودیویی (Puck / Kore) قصه را می‌خواند."
+                    } else {
+                        "1. Tap the button below to open Google AI Studio Voice Generator.\n" +
+                        "2. Sign in and select 'Create Replicated Voice'.\n" +
+                        "3. Record a short sample of your voice and read the consent statement.\n" +
+                        "4. Copy the generated Voice ID (starts with voice_...) and paste it above.\n" +
+                        "• If left blank, Gemini narrates using its studio storyteller (Puck / Kore)."
+                    },
+                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp),
+                    color = colors.textSecondary
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(colors.accent)
+                        .clickable {
+                            runCatching {
+                                uriHandler.openUri("https://aistudio.google.com/generate-speech")
+                            }
+                        }
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isFa) "🔗 باز کردن صفحه شبیه‌سازی صدا در Google AI Studio" else "🔗 Open Google AI Studio Voice Replicator",
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.onAccent
                     )
