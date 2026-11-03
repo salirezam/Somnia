@@ -54,6 +54,7 @@ data class SomniaUiState(
     val isVocalizingText: Boolean = false,
     val lastGenerationMessage: String? = null,
     val generatingStoryIds: Set<String> = emptySet(),
+    val editingStory: Story? = null,
     val editingVoice: VoiceProfile? = null,
     val isPlayerSheetOpen: Boolean = false,
     val isAddStoryOpen: Boolean = false,
@@ -335,7 +336,11 @@ class SomniaViewModel : ViewModel() {
     }
 
     fun openAddStory(open: Boolean) {
-        _state.update { it.copy(isAddStoryOpen = open) }
+        _state.update { it.copy(isAddStoryOpen = open, editingStory = null) }
+    }
+
+    fun openEditStory(story: Story) {
+        _state.update { it.copy(isAddStoryOpen = true, editingStory = story) }
     }
 
     fun openRecordVoice(open: Boolean) {
@@ -370,15 +375,73 @@ class SomniaViewModel : ViewModel() {
         voiceEngine: VoiceEngine = _state.value.selectedVoiceEngine,
         coverEngine: CoverEngine = _state.value.selectedCoverEngine
     ) {
+        saveStory(
+            existingId = null,
+            title = title,
+            text = text,
+            language = language,
+            enabledVoiceIds = enabledVoiceIds,
+            voiceEngine = voiceEngine,
+            coverEngine = coverEngine,
+            regenerateAssetsOnEdit = true
+        )
+    }
+
+    fun saveStory(
+        existingId: String?,
+        title: String,
+        text: String,
+        language: StoryLanguage,
+        enabledVoiceIds: List<String> = _state.value.voices.map { it.id },
+        voiceEngine: VoiceEngine = _state.value.selectedVoiceEngine,
+        coverEngine: CoverEngine = _state.value.selectedCoverEngine,
+        regenerateAssetsOnEdit: Boolean = true
+    ) {
         val cleanTitle = title.trim()
         val cleanText = text.trim()
         if (cleanTitle.isEmpty() || cleanText.isEmpty()) return
 
-        val motifs = IllustrationMotif.entries
-        val motif = motifs[_state.value.stories.size % motifs.size]
         val wordCount = cleanText.split(Regex("\\s+")).size
         val estimatedMinutes = (wordCount / 110).coerceAtLeast(3)
         val finalVoices = enabledVoiceIds.ifEmpty { _state.value.voices.map { it.id } }
+
+        val existingStory = existingId?.let { id -> _state.value.stories.find { it.id == id } }
+        if (existingStory != null) {
+            val textChanged = existingStory.text != cleanText
+            val motif = existingStory.illustration.motif
+            val existingCoverPaths = existingStory.scenes.associate { sc -> sc.index to sc.localImagePath }
+            val updatedScenes = buildStoryScenes(cleanTitle, cleanText, motif).map { sc ->
+                sc.copy(localImagePath = existingCoverPaths[sc.index])
+            }
+            val updatedStory = existingStory.copy(
+                title = cleanTitle,
+                text = cleanText,
+                language = language,
+                durationMinutes = estimatedMinutes,
+                enabledVoiceIds = finalVoices,
+                scenes = updatedScenes
+            )
+            updateAndPersist { current ->
+                current.copy(
+                    stories = current.stories.map { s -> if (s.id == existingStory.id) updatedStory else s },
+                    selectedVoiceEngine = voiceEngine,
+                    selectedCoverEngine = coverEngine,
+                    isAddStoryOpen = false,
+                    editingStory = null
+                )
+            }
+            if (storage != null && regenerateAssetsOnEdit && textChanged) {
+                regenerateStoryVoice(
+                    storyId = existingStory.id,
+                    targetVoiceIds = listOf(_state.value.activeVoiceId),
+                    engine = voiceEngine
+                )
+            }
+            return
+        }
+
+        val motifs = IllustrationMotif.entries
+        val motif = motifs[_state.value.stories.size % motifs.size]
         val scenes = buildStoryScenes(cleanTitle, cleanText, motif)
 
         val newStory = Story(
@@ -400,11 +463,52 @@ class SomniaViewModel : ViewModel() {
                 stories = listOf(newStory) + current.stories,
                 selectedVoiceEngine = voiceEngine,
                 selectedCoverEngine = coverEngine,
-                isAddStoryOpen = false
+                isAddStoryOpen = false,
+                editingStory = null
             )
         }
         if (storage != null) {
             generateStoryAssets(newStory.id, voiceEngine = voiceEngine, coverEngine = coverEngine)
+        }
+    }
+
+    fun deleteStory(storyId: String) {
+        updateAndPersist { current ->
+            if (current.stories.size <= 1) return@updateAndPersist current
+            val removed = current.stories.find { it.id == storyId }
+            val remainingStories = current.stories.filterNot { it.id == storyId }
+            if (remainingStories.isEmpty()) return@updateAndPersist current
+
+            removed?.audioPathsByVoice?.values?.forEach { path ->
+                runCatching { File(path).delete() }
+            }
+            removed?.scenes?.forEach { scene ->
+                scene.localImagePath?.let { path -> runCatching { File(path).delete() } }
+            }
+            removed?.illustration?.localImagePath?.let { path ->
+                runCatching { File(path).delete() }
+            }
+
+            val fallbackStoryId = remainingStories.first().id
+            val updatedPlaylists = current.playlists.map { pl ->
+                val filteredEntries = pl.entries.filterNot { it.storyId == storyId }
+                pl.copy(
+                    entries = filteredEntries.ifEmpty {
+                        listOf(PlaylistEntry(storyId = fallbackStoryId, voiceId = current.activeVoiceId))
+                    }
+                )
+            }
+            val wasActive = current.activeStoryId == storyId
+            current.copy(
+                stories = remainingStories,
+                playlists = updatedPlaylists,
+                activeStoryId = if (wasActive) fallbackStoryId else current.activeStoryId,
+                isPlaying = if (wasActive) false else current.isPlaying,
+                elapsedSeconds = if (wasActive) 0 else current.elapsedSeconds,
+                isPlayerSheetOpen = if (wasActive) false else current.isPlayerSheetOpen,
+                isAddStoryOpen = false,
+                editingStory = null
+            )
         }
     }
 
@@ -932,6 +1036,18 @@ class SomniaViewModel : ViewModel() {
             current.copy(
                 playlists = listOf(newPlaylist) + current.playlists,
                 isNewPlaylistOpen = false
+            )
+        }
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        updateAndPersist { current ->
+            if (current.playlists.size <= 1) return@updateAndPersist current
+            val remaining = current.playlists.filterNot { it.id == playlistId }
+            if (remaining.isEmpty()) return@updateAndPersist current
+            current.copy(
+                playlists = remaining,
+                activePlaylistId = if (current.activePlaylistId == playlistId) null else current.activePlaylistId
             )
         }
     }

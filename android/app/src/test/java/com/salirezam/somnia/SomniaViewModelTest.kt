@@ -204,4 +204,42 @@ class SomniaViewModelTest {
         assertTrue(faStories.isNotEmpty())
         assertTrue(faStories.all { PersianVocalizer.hasDiacritics(it.text) })
     }
+
+    @Test
+    fun editingAndDeletingStoriesAndPlaylistsUpdatesStateCleanly() {
+        val vm = SomniaViewModel()
+        val initialCount = vm.state.value.stories.size
+        val firstStory = vm.state.value.stories.first()
+
+        // Open story editor
+        vm.openEditStory(firstStory)
+        assertTrue(vm.state.value.isAddStoryOpen)
+        assertEquals(firstStory.id, vm.state.value.editingStory?.id)
+
+        // Save edited story title & text
+        vm.saveStory(
+            existingId = firstStory.id,
+            title = "خرگوش مهربان ویرایش‌شده",
+            text = "متن جدید قصه برای تست ویرایش.",
+            language = StoryLanguage.FA,
+            enabledVoiceIds = listOf("voice_mom")
+        )
+        assertFalse(vm.state.value.isAddStoryOpen)
+        assertNull(vm.state.value.editingStory)
+        assertEquals(initialCount, vm.state.value.stories.size)
+        val edited = vm.state.value.stories.first { it.id == firstStory.id }
+        assertEquals("خرگوش مهربان ویرایش‌شده", edited.title)
+        assertEquals(4, edited.scenes.size)
+
+        // Delete story
+        vm.deleteStory(firstStory.id)
+        assertEquals(initialCount - 1, vm.state.value.stories.size)
+        assertFalse(vm.state.value.stories.any { it.id == firstStory.id })
+
+        // Delete playlist (when more than 1 exists)
+        val initialPlaylistCount = vm.state.value.playlists.size
+        val firstPlaylistId = vm.state.value.playlists.first().id
+        vm.deletePlaylist(firstPlaylistId)
+        assertEquals(initialPlaylistCount - 1, vm.state.value.playlists.size)
+    }
 }

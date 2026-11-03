@@ -171,6 +171,8 @@ fun SomniaApp(
                         uiLanguage = state.uiLanguage,
                         resolveVoiceName = { id -> state.voiceById(id).displayName(state.uiLanguage) },
                         onStoryClick = { story -> viewModel.playStory(story) },
+                        onEditStory = viewModel::openEditStory,
+                        onDeleteStory = viewModel::deleteStory,
                         onAddStoryClick = { viewModel.openAddStory(true) }
                     )
 
@@ -183,6 +185,7 @@ fun SomniaApp(
                         onPlayPlaylist = { pl -> viewModel.playPlaylist(pl, 0) },
                         onPlayEntry = { pl, idx -> viewModel.playPlaylist(pl, idx) },
                         onSelectEntryVoice = viewModel::setPlaylistEntryVoice,
+                        onDeletePlaylist = viewModel::deletePlaylist,
                         onNewPlaylistClick = { viewModel.openNewPlaylist(true) }
                     )
 
@@ -237,6 +240,14 @@ fun SomniaApp(
                     },
                     onVocalizeStoryText = { apiKey, alsoRegenVoice, engine ->
                         viewModel.vocalizeStoryText(activeStory.id, apiKey, alsoRegenVoice, engine)
+                    },
+                    canDeleteStory = state.stories.size > 1,
+                    onEditStory = {
+                        viewModel.openPlayerSheet(false)
+                        viewModel.openEditStory(activeStory)
+                    },
+                    onDeleteStory = {
+                        viewModel.deleteStory(activeStory.id)
                     }
                 )
             }
@@ -251,6 +262,8 @@ fun SomniaApp(
             ) {
                 AddStorySheet(
                     uiLanguage = state.uiLanguage,
+                    editingStory = state.editingStory,
+                    canDelete = state.stories.size > 1,
                     voices = state.voices,
                     selectedVoiceEngine = state.selectedVoiceEngine,
                     selectedCoverEngine = state.selectedCoverEngine,
@@ -260,7 +273,8 @@ fun SomniaApp(
                         viewModel.vocalizeDraftText(draftText, apiKey, onDone)
                     },
                     onDismiss = { viewModel.openAddStory(false) },
-                    onSave = viewModel::addStory
+                    onSave = viewModel::saveStory,
+                    onDeleteStory = viewModel::deleteStory
                 )
             }
         }
@@ -366,10 +380,13 @@ private fun StoriesScreen(
     uiLanguage: StoryLanguage,
     resolveVoiceName: (String) -> String,
     onStoryClick: (Story) -> Unit,
+    onEditStory: (Story) -> Unit,
+    onDeleteStory: (String) -> Unit,
     onAddStoryClick: () -> Unit
 ) {
     val colors = LocalSomniaColors.current
     val isFa = uiLanguage == StoryLanguage.FA
+    var storyPendingDeletion by remember { mutableStateOf<Story?>(null) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         HorizontalDivider(color = colors.divider, thickness = 1.dp)
@@ -435,6 +452,22 @@ private fun StoriesScreen(
                             color = if (isGenerating) colors.accent else colors.textSecondary
                         )
                     }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        QuietPillButton(
+                            text = if (isFa) "ویرایش" else "Edit",
+                            onClick = { onEditStory(story) }
+                        )
+                        if (stories.size > 1) {
+                            QuietPillButton(
+                                text = if (isFa) "حذف" else "Delete",
+                                onClick = { storyPendingDeletion = story }
+                            )
+                        }
+                    }
                 }
                 HorizontalDivider(color = colors.divider, thickness = 1.dp)
             }
@@ -446,6 +479,25 @@ private fun StoriesScreen(
             onClick = onAddStoryClick
         )
         Spacer(modifier = Modifier.height(12.dp))
+    }
+
+    val targetDelete = storyPendingDeletion
+    if (targetDelete != null) {
+        SomniaConfirmDialog(
+            title = if (isFa) "حذف قصه؟" else "Delete story?",
+            message = if (isFa) {
+                "آیا از حذف قصه «${targetDelete.title}» و تمام فایل‌های صوتی و تصویری آن مطمئن هستید؟"
+            } else {
+                "Are you sure you want to delete \"${targetDelete.title}\" and all of its generated audio and cover files?"
+            },
+            confirmLabel = if (isFa) "بله، حذف شود" else "Yes, delete",
+            cancelLabel = if (isFa) "انصراف" else "Cancel",
+            onConfirm = {
+                storyPendingDeletion = null
+                onDeleteStory(targetDelete.id)
+            },
+            onDismiss = { storyPendingDeletion = null }
+        )
     }
 }
 
@@ -460,12 +512,14 @@ private fun PlaylistsScreen(
     onPlayPlaylist: (Playlist) -> Unit,
     onPlayEntry: (Playlist, Int) -> Unit,
     onSelectEntryVoice: (String, Int, String) -> Unit,
+    onDeletePlaylist: (String) -> Unit,
     onNewPlaylistClick: () -> Unit
 ) {
     val colors = LocalSomniaColors.current
     val isFa = uiLanguage == StoryLanguage.FA
     var pickerTarget by remember { mutableStateOf<Triple<String, Int, String>?>(null) }
     var pendingPlaylistVoiceChange by remember { mutableStateOf<Triple<String, Int, String>?>(null) }
+    var playlistPendingDeletion by remember { mutableStateOf<Playlist?>(null) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         LazyColumn(modifier = Modifier.weight(1f)) {
@@ -479,12 +533,24 @@ private fun PlaylistsScreen(
                         Text(
                             text = playlist.displayTitle(uiLanguage),
                             style = MaterialTheme.typography.titleLarge,
-                            color = colors.textPrimary
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f)
                         )
-                        QuietPillButton(
-                            text = if (isFa) "پخش همه" else "Play all",
-                            onClick = { onPlayPlaylist(playlist) }
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            QuietPillButton(
+                                text = if (isFa) "پخش همه" else "Play all",
+                                onClick = { onPlayPlaylist(playlist) }
+                            )
+                            if (playlists.size > 1) {
+                                QuietPillButton(
+                                    text = if (isFa) "حذف" else "Delete",
+                                    onClick = { playlistPendingDeletion = playlist }
+                                )
+                            }
+                        }
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                     HorizontalDivider(color = colors.divider, thickness = 1.dp)
@@ -580,6 +646,26 @@ private fun PlaylistsScreen(
                 pendingPlaylistVoiceChange = null
             },
             onDismiss = { pendingPlaylistVoiceChange = null }
+        )
+    }
+
+    val targetDeletePlaylist = playlistPendingDeletion
+    if (targetDeletePlaylist != null) {
+        val plTitle = targetDeletePlaylist.displayTitle(uiLanguage)
+        SomniaConfirmDialog(
+            title = if (isFa) "حذف مجموعه؟" else "Delete playlist?",
+            message = if (isFa) {
+                "آیا از حذف مجموعه «$plTitle» مطمئن هستید؟"
+            } else {
+                "Are you sure you want to delete the playlist \"$plTitle\"?"
+            },
+            confirmLabel = if (isFa) "بله، حذف شود" else "Yes, delete",
+            cancelLabel = if (isFa) "انصراف" else "Cancel",
+            onConfirm = {
+                playlistPendingDeletion = null
+                onDeletePlaylist(targetDeletePlaylist.id)
+            },
+            onDismiss = { playlistPendingDeletion = null }
         )
     }
 }
@@ -810,7 +896,10 @@ private fun NowPlayingSheet(
     onSelectVoice: (String) -> Unit,
     onRegenerateVoice: (List<String>, VoiceEngine) -> Unit,
     onRegenerateCovers: (CoverEngine) -> Unit,
-    onVocalizeStoryText: (String, Boolean, VoiceEngine) -> Unit
+    onVocalizeStoryText: (String, Boolean, VoiceEngine) -> Unit,
+    canDeleteStory: Boolean,
+    onEditStory: () -> Unit,
+    onDeleteStory: () -> Unit
 ) {
     val colors = LocalSomniaColors.current
     val isFa = uiLanguage == StoryLanguage.FA
@@ -824,6 +913,8 @@ private fun NowPlayingSheet(
     var isVoicePickerOpen by remember { mutableStateOf(false) }
     var isOptionsMenuOpen by remember { mutableStateOf(false) }
     var confirmTarget by remember { mutableStateOf<RegenerateConfirmTarget?>(null) }
+    var confirmDeleteCurrentStory by remember { mutableStateOf(false) }
+    var pendingActiveVoiceChange by remember { mutableStateOf<String?>(null) }
     var selectedRegenVoiceIds by remember(activeVoiceId) {
         mutableStateOf(setOf(activeVoiceId))
     }
@@ -864,6 +955,20 @@ private fun NowPlayingSheet(
                     onDismissRequest = { isOptionsMenuOpen = false },
                     modifier = Modifier.background(colors.surface)
                 ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = if (isFa) "ویرایش متن و مشخصات قصه..." else "Edit story title & text...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textPrimary
+                            )
+                        },
+                        enabled = !isGenerating,
+                        onClick = {
+                            isOptionsMenuOpen = false
+                            onEditStory()
+                        }
+                    )
                     if (story.language == StoryLanguage.FA) {
                         DropdownMenuItem(
                             text = {
@@ -913,6 +1018,22 @@ private fun NowPlayingSheet(
                             confirmTarget = RegenerateConfirmTarget.VOICE
                         }
                     )
+                    if (canDeleteStory) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (isFa) "حذف قصه..." else "Delete story...",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textSecondary
+                                )
+                            },
+                            enabled = !isGenerating,
+                            onClick = {
+                                isOptionsMenuOpen = false
+                                confirmDeleteCurrentStory = true
+                            }
+                        )
+                    }
                 }
             }
 
@@ -956,16 +1077,27 @@ private fun NowPlayingSheet(
                     color = colors.textPrimary
                 )
             }
-            if (story.language == StoryLanguage.FA && !isGenerating) {
+            if (!isGenerating) {
                 Spacer(modifier = Modifier.height(8.dp))
-                QuietPillButton(
-                    text = if (isFa) "اعراب‌گذاری هوشمند متن (Google AI)" else "AI Vocalize Persian Text",
-                    onClick = {
-                        apiKeyDraft = geminiApiKey
-                        chosenVoiceEngine = selectedVoiceEngine
-                        confirmTarget = RegenerateConfirmTarget.VOCALIZE
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    QuietPillButton(
+                        text = if (isFa) "ویرایش متن قصه" else "Edit Story",
+                        onClick = onEditStory
+                    )
+                    if (story.language == StoryLanguage.FA) {
+                        QuietPillButton(
+                            text = if (isFa) "اعراب‌گذاری هوشمند (Google AI)" else "AI Vocalize",
+                            onClick = {
+                                apiKeyDraft = geminiApiKey
+                                chosenVoiceEngine = selectedVoiceEngine
+                                confirmTarget = RegenerateConfirmTarget.VOCALIZE
+                            }
+                        )
                     }
-                )
+                }
             }
         } else {
             StoryIllustrationArtwork(
@@ -1437,17 +1569,59 @@ private fun NowPlayingSheet(
                 selectedVoiceId = activeVoiceId,
                 uiLanguage = uiLanguage,
                 onSelectVoice = { chosenId ->
-                    onSelectVoice(chosenId)
                     isVoicePickerOpen = false
+                    if (chosenId != activeVoiceId) {
+                        pendingActiveVoiceChange = chosenId
+                    }
                 }
             )
         }
+    }
+
+    val targetNewVoiceId = pendingActiveVoiceChange
+    if (targetNewVoiceId != null) {
+        val newVoiceName = voices.find { it.id == targetNewVoiceId }?.displayName(uiLanguage) ?: targetNewVoiceId
+        SomniaConfirmDialog(
+            title = if (isFa) "تغییر گوینده قصه؟" else "Change story narrator?",
+            message = if (isFa) {
+                "آیا صدای گوینده به «$newVoiceName» تغییر کند؟"
+            } else {
+                "Switch the active narrator voice to \"$newVoiceName\"?"
+            },
+            confirmLabel = if (isFa) "بله، تغییر کند" else "Yes, change",
+            cancelLabel = if (isFa) "انصراف" else "Cancel",
+            onConfirm = {
+                pendingActiveVoiceChange = null
+                onSelectVoice(targetNewVoiceId)
+            },
+            onDismiss = { pendingActiveVoiceChange = null }
+        )
+    }
+
+    if (confirmDeleteCurrentStory) {
+        SomniaConfirmDialog(
+            title = if (isFa) "حذف قصه؟" else "Delete story?",
+            message = if (isFa) {
+                "آیا از حذف قصه «${story.title}» و تمام فایل‌های صوتی و تصویری آن مطمئن هستید؟"
+            } else {
+                "Are you sure you want to delete \"${story.title}\" and all of its generated audio and cover files?"
+            },
+            confirmLabel = if (isFa) "بله، حذف شود" else "Yes, delete",
+            cancelLabel = if (isFa) "انصراف" else "Cancel",
+            onConfirm = {
+                confirmDeleteCurrentStory = false
+                onDeleteStory()
+            },
+            onDismiss = { confirmDeleteCurrentStory = false }
+        )
     }
 }
 
 @Composable
 private fun AddStorySheet(
     uiLanguage: StoryLanguage,
+    editingStory: Story?,
+    canDelete: Boolean,
     voices: List<VoiceProfile>,
     selectedVoiceEngine: VoiceEngine,
     selectedCoverEngine: CoverEngine,
@@ -1455,16 +1629,26 @@ private fun AddStorySheet(
     isVocalizing: Boolean,
     onVocalizeDraft: (String, String, (String) -> Unit) -> Unit,
     onDismiss: () -> Unit,
-    onSave: (String, String, StoryLanguage, List<String>, VoiceEngine, CoverEngine) -> Unit
+    onSave: (String?, String, String, StoryLanguage, List<String>, VoiceEngine, CoverEngine, Boolean) -> Unit,
+    onDeleteStory: (String) -> Unit
 ) {
     val colors = LocalSomniaColors.current
     val isFa = uiLanguage == StoryLanguage.FA
-    var title by remember { mutableStateOf("") }
-    var text by remember { mutableStateOf("") }
-    var storyLang by remember { mutableStateOf(uiLanguage) }
-    var enabledVoiceIds by remember { mutableStateOf(voices.map { it.id }.toSet()) }
+    var title by remember(editingStory?.id) { mutableStateOf(editingStory?.title ?: "") }
+    var text by remember(editingStory?.id) { mutableStateOf(editingStory?.text ?: "") }
+    var storyLang by remember(editingStory?.id) { mutableStateOf(editingStory?.language ?: uiLanguage) }
+    var enabledVoiceIds by remember(editingStory?.id) {
+        mutableStateOf(
+            editingStory?.enabledVoiceIds?.toSet()?.takeIf { it.isNotEmpty() }
+                ?: voices.map { it.id }.toSet()
+        )
+    }
     var voiceEngine by remember(selectedVoiceEngine) { mutableStateOf(selectedVoiceEngine) }
     var coverEngine by remember(selectedCoverEngine) { mutableStateOf(selectedCoverEngine) }
+    var confirmVocalizeDraft by remember { mutableStateOf(false) }
+    var confirmSaveStoryEdit by remember { mutableStateOf(false) }
+    var confirmDeleteStory by remember { mutableStateOf(false) }
+    var regenerateAudioOnSave by remember { mutableStateOf(true) }
 
     Column(
         modifier = Modifier
@@ -1472,7 +1656,11 @@ private fun AddStorySheet(
             .padding(horizontal = 24.dp, vertical = 16.dp)
     ) {
         Text(
-            text = if (isFa) "افزودن قصه جدید" else "Add a bedtime story",
+            text = if (editingStory != null) {
+                if (isFa) "ویرایش قصه" else "Edit bedtime story"
+            } else {
+                if (isFa) "افزودن قصه جدید" else "Add a bedtime story"
+            },
             style = MaterialTheme.typography.titleLarge,
             color = colors.textPrimary
         )
@@ -1509,9 +1697,7 @@ private fun AddStorySheet(
                     },
                     onClick = {
                         if (text.isNotBlank() && !isVocalizing) {
-                            onVocalizeDraft(text, geminiApiKey) { vocalized ->
-                                text = vocalized
-                            }
+                            confirmVocalizeDraft = true
                         }
                     }
                 )
@@ -1637,21 +1823,107 @@ private fun AddStorySheet(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(onClick = onDismiss) {
-                Text(if (isFa) "انصراف" else "Cancel", color = colors.textSecondary)
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            QuietPillButton(
-                text = if (isFa) "ذخیره قصه و ساخت تصویر" else "Save story & cover",
-                onClick = {
-                    val orderedIds = voices.map { it.id }.filter { it in enabledVoiceIds }
-                    onSave(title, text, storyLang, orderedIds, voiceEngine, coverEngine)
+            if (editingStory != null && canDelete) {
+                TextButton(onClick = { confirmDeleteStory = true }) {
+                    Text(if (isFa) "حذف قصه" else "Delete story", color = colors.textSecondary)
                 }
-            )
+            } else {
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onDismiss) {
+                    Text(if (isFa) "انصراف" else "Cancel", color = colors.textSecondary)
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                QuietPillButton(
+                    text = if (editingStory != null) {
+                        if (isFa) "ذخیره تغییرات" else "Save changes"
+                    } else {
+                        if (isFa) "ذخیره قصه و ساخت تصویر" else "Save story & cover"
+                    },
+                    onClick = {
+                        if (title.isBlank() || text.isBlank()) return@QuietPillButton
+                        if (editingStory != null) {
+                            confirmSaveStoryEdit = true
+                        } else {
+                            val orderedIds = voices.map { it.id }.filter { it in enabledVoiceIds }
+                            onSave(null, title, text, storyLang, orderedIds, voiceEngine, coverEngine, true)
+                        }
+                    }
+                )
+            }
         }
         Spacer(modifier = Modifier.height(16.dp))
+    }
+
+    if (confirmVocalizeDraft) {
+        SomniaConfirmDialog(
+            title = if (isFa) "اعراب‌گذاری متن قصه؟" else "Vocalize story text?",
+            message = if (isFa) {
+                "آیا می‌خواهید نشانه‌های اعراب (فتحه َ، کسره ِ، ضمه ُ و کسره اضافه) با سرویس هوش مصنوعی گوگل به متن قصه اضافه شود؟"
+            } else {
+                "Apply Persian vocalization diacritics to the story text using Google AI?"
+            },
+            confirmLabel = if (isFa) "بله، اعراب‌گذاری شود" else "Yes, vocalize",
+            cancelLabel = if (isFa) "انصراف" else "Cancel",
+            onConfirm = {
+                confirmVocalizeDraft = false
+                onVocalizeDraft(text, geminiApiKey) { vocalized ->
+                    text = vocalized
+                }
+            },
+            onDismiss = { confirmVocalizeDraft = false }
+        )
+    }
+
+    if (confirmSaveStoryEdit && editingStory != null) {
+        SomniaConfirmDialog(
+            title = if (isFa) "ذخیره تغییرات قصه؟" else "Save story changes?",
+            message = if (isFa) {
+                "آیا از ذخیره تغییرات قصه «$title» مطمئن هستید؟ در صورت تغییر متن، صدای قصه نیز با متن جدید بازسازی می‌شود."
+            } else {
+                "Are you sure you want to save your changes to \"$title\"? If the text changed, the story audio will also be regenerated."
+            },
+            confirmLabel = if (isFa) "بله، ذخیره شود" else "Yes, save",
+            cancelLabel = if (isFa) "انصراف" else "Cancel",
+            onConfirm = {
+                confirmSaveStoryEdit = false
+                val orderedIds = voices.map { it.id }.filter { it in enabledVoiceIds }
+                onSave(
+                    editingStory.id,
+                    title,
+                    text,
+                    storyLang,
+                    orderedIds,
+                    voiceEngine,
+                    coverEngine,
+                    regenerateAudioOnSave
+                )
+            },
+            onDismiss = { confirmSaveStoryEdit = false }
+        )
+    }
+
+    if (confirmDeleteStory && editingStory != null) {
+        SomniaConfirmDialog(
+            title = if (isFa) "حذف قصه؟" else "Delete story?",
+            message = if (isFa) {
+                "آیا از حذف قصه «${editingStory.title}» مطمئن هستید؟"
+            } else {
+                "Are you sure you want to delete \"${editingStory.title}\"?"
+            },
+            confirmLabel = if (isFa) "بله، حذف شود" else "Yes, delete",
+            cancelLabel = if (isFa) "انصراف" else "Cancel",
+            onConfirm = {
+                confirmDeleteStory = false
+                onDeleteStory(editingStory.id)
+            },
+            onDismiss = { confirmDeleteStory = false }
+        )
     }
 }
 
