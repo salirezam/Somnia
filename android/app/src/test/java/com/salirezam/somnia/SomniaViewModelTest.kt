@@ -211,11 +211,15 @@ class SomniaViewModelTest {
         assertTrue(vocalized.contains("جَنگَلِ"))
         assertTrue(vocalized.contains("مِی‌کَرد"))
 
-        // Built-in Persian stories are pre-vocalized with diacritics
+        // Built-in Persian stories and sample recording scripts are pre-vocalized with diacritics
         val vm = SomniaViewModel()
         val faStories = vm.state.value.stories.filter { it.language == StoryLanguage.FA }
         assertTrue(faStories.isNotEmpty())
         assertTrue(faStories.all { PersianVocalizer.hasDiacritics(it.text) })
+        assertTrue(PersianVocalizer.hasDiacritics(com.salirezam.somnia.model.CALM_SCRIPT_FA))
+        VoiceMood.entries.forEach { mood ->
+            assertTrue("Mood ${mood.key} scriptFa must have diacritics", PersianVocalizer.hasDiacritics(mood.scriptFa))
+        }
     }
 
     @Test

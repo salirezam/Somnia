@@ -2439,11 +2439,30 @@ private fun RecordVoiceSheet(
             color = colors.textSecondary
         )
         Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = sampleScript,
-            style = MaterialTheme.typography.bodyLarge,
-            color = colors.textPrimary
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(colors.background.copy(alpha = 0.6f))
+                .border(1.dp, colors.divider, RoundedCornerShape(16.dp))
+                .padding(14.dp)
+        ) {
+            Text(
+                text = sampleScript,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    lineHeight = 30.sp
+                ),
+                color = colors.textPrimary
+            )
+        }
+        if (isFa) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "✨ نشانه‌های اعراب و تلفظ دقیق برای شبیه‌سازی هرچه طبیعی‌تر لحن صدا درج شده‌اند.",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.accent
+            )
+        }
 
         Spacer(modifier = Modifier.height(14.dp))
 
