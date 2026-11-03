@@ -259,4 +259,36 @@ class SomniaViewModelTest {
         vm.deletePlaylist(firstPlaylistId)
         assertEquals(initialPlaylistCount - 1, vm.state.value.playlists.size)
     }
+
+    @Test
+    fun storyDefaultVoiceCanBeChosenAndDefaultsProperly() {
+        val vm = SomniaViewModel()
+        vm.addStory(
+            title = "قصه خرس خواب‌آلود",
+            text = "خرس مهربان زیر درخت بید آرام خوابیده بود.",
+            language = StoryLanguage.FA,
+            enabledVoiceIds = listOf("voice_dad", "voice_mom"),
+            defaultVoiceId = "voice_mom"
+        )
+
+        val createdStory = vm.state.value.stories.first { it.title == "قصه خرس خواب‌آلود" }
+        assertEquals("voice_mom", createdStory.defaultVoiceId)
+
+        // Playing story without specifying voice defaults to story.defaultVoiceId
+        vm.playStory(createdStory)
+        assertEquals("voice_mom", vm.state.value.activeVoiceId)
+        assertEquals(createdStory.id, vm.state.value.activeStoryId)
+
+        // Change default voice for this story to voice_dad
+        vm.setStoryDefaultVoice(createdStory.id, "voice_dad")
+        val updatedStory = vm.state.value.stories.first { it.id == createdStory.id }
+        assertEquals("voice_dad", updatedStory.defaultVoiceId)
+        assertEquals("voice_dad", vm.state.value.activeVoiceId)
+
+        // Deleting voice_dad falls back defaultVoiceId to another enabled voice
+        vm.deleteVoiceProfile("voice_dad")
+        val fallbackStory = vm.state.value.stories.first { it.id == createdStory.id }
+        assertFalse(fallbackStory.enabledVoiceIds.contains("voice_dad"))
+        assertEquals(fallbackStory.enabledVoiceIds.first(), fallbackStory.defaultVoiceId)
+    }
 }

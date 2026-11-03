@@ -28,7 +28,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bolt
@@ -49,6 +51,7 @@ import androidx.compose.material.icons.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Replay10
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material3.AlertDialog
@@ -284,6 +287,9 @@ fun SomniaApp(
                     },
                     onDeleteStory = {
                         viewModel.deleteStory(activeStory.id)
+                    },
+                    onSetStoryDefaultVoice = { voiceId ->
+                        viewModel.setStoryDefaultVoice(activeStory.id, voiceId)
                     }
                 )
             }
@@ -309,7 +315,19 @@ fun SomniaApp(
                         viewModel.vocalizeDraftText(draftText, apiKey, onDone)
                     },
                     onDismiss = { viewModel.openAddStory(false) },
-                    onSave = viewModel::saveStory,
+                    onSave = { existingId, title, text, lang, voicesList, vEngine, cEngine, regen, defaultVoice ->
+                        viewModel.saveStory(
+                            existingId = existingId,
+                            title = title,
+                            text = text,
+                            language = lang,
+                            enabledVoiceIds = voicesList,
+                            voiceEngine = vEngine,
+                            coverEngine = cEngine,
+                            regenerateAssetsOnEdit = regen,
+                            defaultVoiceId = defaultVoice
+                        )
+                    },
                     onDeleteStory = viewModel::deleteStory
                 )
             }
@@ -433,13 +451,18 @@ private fun StoriesScreen(
                 val isGenerating = story.id in generatingStoryIds
                 val minsText = story.durationMinutes.toLocalizedDigits(uiLanguage)
                 val durationUnit = if (isFa) "دقیقه" else "min"
-                val voiceNames = story.enabledVoiceIds
-                    .ifEmpty { listOf(story.defaultVoiceId) }
-                    .joinToString(if (isFa) "، " else ", ") { resolveVoiceName(it) }
+                val defaultVoiceName = resolveVoiceName(story.defaultVoiceId)
+                val otherVoicesCount = story.enabledVoiceIds.filterNot { it == story.defaultVoiceId }.size
+                val voiceSummary = if (otherVoicesCount > 0) {
+                    if (isFa) "⭐ $defaultVoiceName (+${otherVoicesCount.toLocalizedDigits(uiLanguage)} صدای دیگر)"
+                    else "⭐ $defaultVoiceName (+${otherVoicesCount} more)"
+                } else {
+                    "⭐ $defaultVoiceName"
+                }
                 val metaLine = if (isGenerating) {
                     if (isFa) "در حال ساخت خودکار صدا و تصویر..." else "Generating OmniVoice audio & cover..."
                 } else {
-                    "$minsText $durationUnit  •  $voiceNames"
+                    "$minsText $durationUnit  •  $voiceSummary"
                 }
 
                 Row(
@@ -936,7 +959,8 @@ private fun NowPlayingSheet(
     onSaveVoiceGeminiId: (String, String) -> Unit = { _, _ -> },
     canDeleteStory: Boolean,
     onEditStory: () -> Unit,
-    onDeleteStory: () -> Unit
+    onDeleteStory: () -> Unit,
+    onSetStoryDefaultVoice: (String) -> Unit = {}
 ) {
     val colors = LocalSomniaColors.current
     val isFa = uiLanguage == StoryLanguage.FA
@@ -1021,6 +1045,33 @@ private fun NowPlayingSheet(
                         onClick = {
                             isOptionsMenuOpen = false
                             onEditStory()
+                        }
+                    )
+                    val isCurrentDefault = activeVoiceId == story.defaultVoiceId
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (isCurrentDefault) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = if (isCurrentDefault) {
+                                    if (isFa) "این صدا پیش‌فرض قصه است" else "Current voice is story default"
+                                } else {
+                                    if (isFa) "تنظیم این صدا به عنوان پیش‌فرض قصه" else "Set as story default voice"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (isCurrentDefault) colors.textSecondary else colors.textPrimary
+                            )
+                        },
+                        enabled = !isCurrentDefault && !isGenerating,
+                        onClick = {
+                            isOptionsMenuOpen = false
+                            onSetStoryDefaultVoice(activeVoiceId)
                         }
                     )
                     DropdownMenuItem(
@@ -1404,7 +1455,12 @@ private fun NowPlayingSheet(
             val mins = sleepTimerMinutes.toLocalizedDigits(uiLanguage)
             if (isFa) "زمان‌بند خواب · $mins دقیقه" else "Sleep timer · ${mins}m"
         }
-        val voicePillLabel = if (isFa) "صدا · $voiceName" else "Voice · $voiceName"
+        val isDefaultVoice = activeVoiceId == story.defaultVoiceId
+        val voicePillLabel = if (isFa) {
+            if (isDefaultVoice) "صدا · ⭐ $voiceName (پیش‌فرض)" else "صدا · $voiceName"
+        } else {
+            if (isDefaultVoice) "Voice · ⭐ $voiceName (Default)" else "Voice · $voiceName"
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1811,6 +1867,10 @@ private fun NowPlayingSheet(
                 voices = storyVoices,
                 selectedVoiceId = activeVoiceId,
                 uiLanguage = uiLanguage,
+                defaultVoiceId = story.defaultVoiceId,
+                onSetAsDefault = { voiceId ->
+                    onSetStoryDefaultVoice(voiceId)
+                },
                 onSelectVoice = { chosenId ->
                     isVoicePickerOpen = false
                     if (chosenId != activeVoiceId) {
@@ -1872,7 +1932,7 @@ private fun AddStorySheet(
     isVocalizing: Boolean,
     onVocalizeDraft: (String, String, (String) -> Unit) -> Unit,
     onDismiss: () -> Unit,
-    onSave: (String?, String, String, StoryLanguage, List<String>, VoiceEngine, CoverEngine, Boolean) -> Unit,
+    onSave: (String?, String, String, StoryLanguage, List<String>, VoiceEngine, CoverEngine, Boolean, String) -> Unit,
     onDeleteStory: (String) -> Unit
 ) {
     val colors = LocalSomniaColors.current
@@ -1884,6 +1944,13 @@ private fun AddStorySheet(
         mutableStateOf(
             editingStory?.enabledVoiceIds?.toSet()?.takeIf { it.isNotEmpty() }
                 ?: voices.map { it.id }.toSet()
+        )
+    }
+    var defaultVoiceId by remember(editingStory?.id) {
+        mutableStateOf(
+            editingStory?.defaultVoiceId
+                ?: voices.firstOrNull()?.id
+                ?: "voice_dad"
         )
     }
     var voiceEngine by remember(selectedVoiceEngine) { mutableStateOf(selectedVoiceEngine) }
@@ -2015,6 +2082,40 @@ private fun AddStorySheet(
             )
         }
 
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (isFa) "صدای پیش‌فرض قصه" else "Default story voice",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = if (isFa) "صدایی که هنگام پخش قصه انتخاب می‌شود" else "Voice selected automatically on playback",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            val currentDefaultVoiceName = voices.find { it.id == defaultVoiceId }?.displayName(uiLanguage) ?: defaultVoiceId
+            QuietPillButton(
+                text = "⭐ $currentDefaultVoiceName",
+                modifier = Modifier.widthIn(max = 220.dp),
+                onClick = {
+                    val enabledList = voices.filter { it.id in enabledVoiceIds }
+                    if (enabledList.isNotEmpty()) {
+                        val currentIdx = enabledList.indexOfFirst { it.id == defaultVoiceId }
+                        val nextIdx = if (currentIdx >= 0) (currentIdx + 1) % enabledList.size else 0
+                        defaultVoiceId = enabledList[nextIdx].id
+                    }
+                }
+            )
+        }
+
         Spacer(modifier = Modifier.height(14.dp))
         Text(
             text = if (isFa) {
@@ -2030,12 +2131,17 @@ private fun AddStorySheet(
 
         voices.forEach { voice ->
             val isEnabled = voice.id in enabledVoiceIds
+            val isDefault = voice.id == defaultVoiceId
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable {
                         enabledVoiceIds = if (isEnabled && enabledVoiceIds.size > 1) {
-                            enabledVoiceIds - voice.id
+                            val remaining = enabledVoiceIds - voice.id
+                            if (defaultVoiceId == voice.id) {
+                                defaultVoiceId = remaining.first()
+                            }
+                            remaining
                         } else {
                             enabledVoiceIds + voice.id
                         }
@@ -2044,12 +2150,46 @@ private fun AddStorySheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = voice.displayName(uiLanguage),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = if (isEnabled) colors.textPrimary else colors.textSecondary
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = voice.displayName(uiLanguage),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (isEnabled) colors.textPrimary else colors.textSecondary
+                    )
+                    if (isDefault) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(colors.accent.copy(alpha = 0.15f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Star,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = if (isFa) "پیش‌فرض" else "Default",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.accent
+                            )
+                        }
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isEnabled && !isDefault) {
+                        QuietPillButton(
+                            text = if (isFa) "تنظیم پیش‌فرض" else "Make default",
+                            onClick = { defaultVoiceId = voice.id }
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
                     Text(
                         text = if (isEnabled) {
                             if (isFa) "فعال" else "Enabled"
@@ -2103,7 +2243,8 @@ private fun AddStorySheet(
                             confirmSaveStoryEdit = true
                         } else {
                             val orderedIds = voices.map { it.id }.filter { it in enabledVoiceIds }
-                            onSave(null, title, text, storyLang, orderedIds, voiceEngine, coverEngine, true)
+                            val finalDefaultVoice = if (defaultVoiceId in orderedIds) defaultVoiceId else (orderedIds.firstOrNull() ?: defaultVoiceId)
+                            onSave(null, title, text, storyLang, orderedIds, voiceEngine, coverEngine, true, finalDefaultVoice)
                         }
                     }
                 )
@@ -2145,6 +2286,7 @@ private fun AddStorySheet(
             onConfirm = {
                 confirmSaveStoryEdit = false
                 val orderedIds = voices.map { it.id }.filter { it in enabledVoiceIds }
+                val finalDefaultVoice = if (defaultVoiceId in orderedIds) defaultVoiceId else (orderedIds.firstOrNull() ?: defaultVoiceId)
                 onSave(
                     editingStory.id,
                     title,
@@ -2153,7 +2295,8 @@ private fun AddStorySheet(
                     orderedIds,
                     voiceEngine,
                     coverEngine,
-                    regenerateAudioOnSave
+                    regenerateAudioOnSave,
+                    finalDefaultVoice
                 )
             },
             onDismiss = { confirmSaveStoryEdit = false }
@@ -2184,6 +2327,8 @@ private fun VoicePickerSheet(
     voices: List<VoiceProfile>,
     selectedVoiceId: String,
     uiLanguage: StoryLanguage,
+    defaultVoiceId: String? = null,
+    onSetAsDefault: ((String) -> Unit)? = null,
     onSelectVoice: (String) -> Unit
 ) {
     val colors = LocalSomniaColors.current
@@ -2206,6 +2351,7 @@ private fun VoicePickerSheet(
 
         voices.forEach { voice ->
             val isSelected = voice.id == selectedVoiceId
+            val isDefault = defaultVoiceId != null && voice.id == defaultVoiceId
             val secs = voice.sampleSeconds.toLocalizedDigits(uiLanguage)
             val subtitle = if (voice.isReady) {
                 if (isFa) "آماده ($secs ثانیه نمونه)" else "Ready (${secs}s sample)"
@@ -2217,16 +2363,43 @@ private fun VoicePickerSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { onSelectVoice(voice.id) }
-                    .padding(vertical = 16.dp),
+                    .padding(vertical = 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(
-                        text = voice.displayName(uiLanguage),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = if (isSelected) colors.accent else colors.textPrimary
-                    )
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = voice.displayName(uiLanguage),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if (isSelected) colors.accent else colors.textPrimary
+                        )
+                        if (isDefault) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(colors.accent.copy(alpha = 0.15f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Star,
+                                    contentDescription = null,
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = if (isFa) "پیش‌فرض" else "Default",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.accent
+                                )
+                            }
+                        }
+                    }
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = subtitle,
@@ -2234,12 +2407,24 @@ private fun VoicePickerSheet(
                         color = colors.textSecondary
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .size(14.dp)
-                        .clip(CircleShape)
-                        .background(if (isSelected) colors.accent else colors.divider)
-                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (onSetAsDefault != null && !isDefault) {
+                        QuietPillButton(
+                            text = if (isFa) "تنظیم پیش‌فرض" else "Make default",
+                            onClick = { onSetAsDefault(voice.id) }
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clip(CircleShape)
+                            .background(if (isSelected) colors.accent else colors.divider)
+                    )
+                }
             }
             HorizontalDivider(color = colors.divider, thickness = 1.dp)
         }
@@ -2869,7 +3054,7 @@ private fun SomniaBottomBar(
         NavigationBarItem(
             selected = currentTab == SomniaTab.PLAYLISTS,
             onClick = { onSelectTab(SomniaTab.PLAYLISTS) },
-            icon = { Icon(Icons.Outlined.QueueMusic, contentDescription = null) },
+            icon = { Icon(Icons.AutoMirrored.Outlined.QueueMusic, contentDescription = null) },
             label = { Text(if (isFa) "مجموعه‌ها" else "Playlists") },
             colors = itemColors
         )

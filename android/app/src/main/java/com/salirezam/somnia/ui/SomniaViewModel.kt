@@ -373,7 +373,8 @@ class SomniaViewModel : ViewModel() {
         language: StoryLanguage,
         enabledVoiceIds: List<String> = _state.value.voices.map { it.id },
         voiceEngine: VoiceEngine = _state.value.selectedVoiceEngine,
-        coverEngine: CoverEngine = _state.value.selectedCoverEngine
+        coverEngine: CoverEngine = _state.value.selectedCoverEngine,
+        defaultVoiceId: String? = null
     ) {
         saveStory(
             existingId = null,
@@ -383,7 +384,8 @@ class SomniaViewModel : ViewModel() {
             enabledVoiceIds = enabledVoiceIds,
             voiceEngine = voiceEngine,
             coverEngine = coverEngine,
-            regenerateAssetsOnEdit = true
+            regenerateAssetsOnEdit = true,
+            defaultVoiceId = defaultVoiceId
         )
     }
 
@@ -395,7 +397,8 @@ class SomniaViewModel : ViewModel() {
         enabledVoiceIds: List<String> = _state.value.voices.map { it.id },
         voiceEngine: VoiceEngine = _state.value.selectedVoiceEngine,
         coverEngine: CoverEngine = _state.value.selectedCoverEngine,
-        regenerateAssetsOnEdit: Boolean = true
+        regenerateAssetsOnEdit: Boolean = true,
+        defaultVoiceId: String? = null
     ) {
         val cleanTitle = title.trim()
         val cleanText = text.trim()
@@ -413,12 +416,17 @@ class SomniaViewModel : ViewModel() {
             val updatedScenes = buildStoryScenes(cleanTitle, cleanText, motif).map { sc ->
                 sc.copy(localImagePath = existingCoverPaths[sc.index])
             }
+            val resolvedDefaultVoice = defaultVoiceId?.takeIf { it in finalVoices }
+                ?: existingStory.defaultVoiceId.takeIf { it in finalVoices }
+                ?: finalVoices.firstOrNull()
+                ?: "voice_dad"
             val updatedStory = existingStory.copy(
                 title = cleanTitle,
                 text = cleanText,
                 language = language,
                 durationMinutes = estimatedMinutes,
                 enabledVoiceIds = finalVoices,
+                defaultVoiceId = resolvedDefaultVoice,
                 scenes = updatedScenes
             )
             updateAndPersist { current ->
@@ -444,6 +452,9 @@ class SomniaViewModel : ViewModel() {
         val motif = motifs[_state.value.stories.size % motifs.size]
         val scenes = buildStoryScenes(cleanTitle, cleanText, motif)
 
+        val resolvedDefaultVoice = defaultVoiceId?.takeIf { it in finalVoices }
+            ?: finalVoices.firstOrNull()
+            ?: "voice_dad"
         val newStory = Story(
             id = "story_${System.currentTimeMillis()}",
             title = cleanTitle,
@@ -451,6 +462,7 @@ class SomniaViewModel : ViewModel() {
             language = language,
             durationMinutes = estimatedMinutes,
             enabledVoiceIds = finalVoices,
+            defaultVoiceId = resolvedDefaultVoice,
             isAudioReady = false,
             illustration = StoryIllustration(
                 prompt = scenes.first().prompt,
@@ -469,6 +481,31 @@ class SomniaViewModel : ViewModel() {
         }
         if (storage != null) {
             generateStoryAssets(newStory.id, voiceEngine = voiceEngine, coverEngine = coverEngine)
+        }
+    }
+
+    fun setStoryDefaultVoice(storyId: String, voiceId: String) {
+        updateAndPersist { current ->
+            val updatedStories = current.stories.map { s ->
+                if (s.id == storyId) {
+                    val updatedVoices = if (s.enabledVoiceIds.contains(voiceId)) {
+                        s.enabledVoiceIds
+                    } else {
+                        s.enabledVoiceIds + voiceId
+                    }
+                    s.copy(
+                        defaultVoiceId = voiceId,
+                        enabledVoiceIds = updatedVoices
+                    )
+                } else {
+                    s
+                }
+            }
+            val isCurrentActive = current.activeStoryId == storyId
+            current.copy(
+                stories = updatedStories,
+                activeVoiceId = if (isCurrentActive) voiceId else current.activeVoiceId
+            )
         }
     }
 
@@ -653,8 +690,15 @@ class SomniaViewModel : ViewModel() {
 
             val updatedStories = current.stories.map { story ->
                 val filtered = story.enabledVoiceIds.filterNot { it == voiceId }
+                val remainingVoiceIds = filtered.ifEmpty { listOf(fallbackId) }
+                val nextDefaultVoiceId = if (story.defaultVoiceId == voiceId) {
+                    remainingVoiceIds.first()
+                } else {
+                    story.defaultVoiceId
+                }
                 story.copy(
-                    enabledVoiceIds = filtered.ifEmpty { listOf(fallbackId) },
+                    enabledVoiceIds = remainingVoiceIds,
+                    defaultVoiceId = nextDefaultVoiceId,
                     audioPathsByVoice = story.audioPathsByVoice - voiceId
                 )
             }

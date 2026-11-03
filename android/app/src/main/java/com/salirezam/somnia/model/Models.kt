@@ -236,11 +236,9 @@ data class Story(
             localImagePath = illustration.localImagePath
         )
     ),
-    val audioPathsByVoice: Map<String, String> = emptyMap()
+    val audioPathsByVoice: Map<String, String> = emptyMap(),
+    val defaultVoiceId: String = enabledVoiceIds.firstOrNull() ?: "voice_dad"
 ) {
-    val defaultVoiceId: String
-        get() = enabledVoiceIds.firstOrNull() ?: "voice_dad"
-
     fun audioPathForVoice(voiceId: String): String? =
         audioPathsByVoice[voiceId] ?: audioPathsByVoice.values.firstOrNull()
 

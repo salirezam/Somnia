@@ -180,6 +180,7 @@ class SomniaStorage(private val context: Context) {
                 put("language", s.language.name)
                 put("durationMinutes", s.durationMinutes)
                 put("enabledVoiceIds", JSONArray(s.enabledVoiceIds))
+                put("defaultVoiceId", s.defaultVoiceId)
                 put("isAudioReady", s.isAudioReady)
                 put("prompt", s.illustration.prompt)
                 put("motif", s.illustration.motif.name)
@@ -235,7 +236,7 @@ class SomniaStorage(private val context: Context) {
             val upgradedBuiltIn = builtInStoryDefaultText(storyId)
             val needsVocalUpgrade = lang == StoryLanguage.FA && !PersianVocalizer.hasDiacritics(rawText)
             val wasUpgraded = upgradedBuiltIn != null && (rawText.length < 350 || needsVocalUpgrade)
-            val text = if (wasUpgraded && upgradedBuiltIn != null) upgradedBuiltIn else rawText
+            val text = if (wasUpgraded) upgradedBuiltIn ?: rawText else rawText
 
             val scenesArr = obj.optJSONArray("scenes")
             val existingImagePaths = mutableMapOf<Int, String>()
@@ -266,6 +267,13 @@ class SomniaStorage(private val context: Context) {
                 }
             }
 
+            val parsedDefaultVoice = obj.optString("defaultVoiceId", "").ifEmpty { null }
+            val defaultVoiceId = if (parsedDefaultVoice != null && parsedDefaultVoice in enabledVoices) {
+                parsedDefaultVoice
+            } else {
+                enabledVoices.firstOrNull() ?: parsedDefaultVoice ?: "voice_dad"
+            }
+
             Story(
                 id = storyId,
                 title = title,
@@ -280,7 +288,8 @@ class SomniaStorage(private val context: Context) {
                     localImagePath = localImage ?: parsedScenes.first().localImagePath
                 ),
                 scenes = parsedScenes,
-                audioPathsByVoice = audioMap
+                audioPathsByVoice = audioMap,
+                defaultVoiceId = defaultVoiceId
             )
         }
     }
