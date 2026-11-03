@@ -72,6 +72,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
@@ -239,7 +240,8 @@ fun SomniaApp(
                     onSeekFraction = viewModel::seekToFraction,
                     onCycleSleepTimer = viewModel::cycleSleepTimer,
                     onSelectVoice = viewModel::selectActiveVoice,
-                    onRegenerateVoice = { voiceIds, engine ->
+                    onRegenerateVoice = { voiceIds, engine, apiKey ->
+                        if (apiKey.isNotBlank()) viewModel.setGeminiApiKey(apiKey)
                         viewModel.regenerateStoryVoice(activeStory.id, voiceIds, engine)
                     },
                     onRegenerateCovers = { engine ->
@@ -901,7 +903,7 @@ private fun NowPlayingSheet(
     onSeekFraction: (Float) -> Unit,
     onCycleSleepTimer: () -> Unit,
     onSelectVoice: (String) -> Unit,
-    onRegenerateVoice: (List<String>, VoiceEngine) -> Unit,
+    onRegenerateVoice: (List<String>, VoiceEngine, String) -> Unit,
     onRegenerateCovers: (CoverEngine) -> Unit,
     onVocalizeStoryText: (String, Boolean, VoiceEngine) -> Unit,
     canDeleteStory: Boolean,
@@ -1397,23 +1399,10 @@ private fun NowPlayingSheet(
                             color = colors.textSecondary
                         )
                         Spacer(modifier = Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = apiKeyDraft,
-                            onValueChange = { apiKeyDraft = it },
-                            label = {
-                                Text(
-                                    if (isFa) "کلید Google Gemini API (اختیاری)"
-                                    else "Google Gemini API Key (Optional)"
-                                )
-                            },
-                            placeholder = {
-                                Text(
-                                    if (isFa) "خالی = استفاده رایگان از سرویس تلفظ گوگل"
-                                    else "Blank = free Google Neural Phonetics"
-                                )
-                            },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                        GeminiApiKeyInputWithGuide(
+                            apiKey = apiKeyDraft,
+                            onApiKeyChange = { apiKeyDraft = it },
+                            uiLanguage = uiLanguage
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         Row(
@@ -1543,6 +1532,16 @@ private fun NowPlayingSheet(
                             HorizontalDivider(color = colors.divider, thickness = 1.dp)
                         }
 
+                        if (chosenVoiceEngine == VoiceEngine.GEMINI_FLASH_TTS) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            GeminiApiKeyInputWithGuide(
+                                apiKey = apiKeyDraft,
+                                onApiKeyChange = { apiKeyDraft = it },
+                                uiLanguage = uiLanguage
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+
                         Spacer(modifier = Modifier.height(12.dp))
 
                         Row(
@@ -1633,7 +1632,7 @@ private fun NowPlayingSheet(
                         confirmTarget = null
                         when (action) {
                             RegenerateConfirmTarget.COVERS -> onRegenerateCovers(chosenCoverEngine)
-                            RegenerateConfirmTarget.VOICE -> onRegenerateVoice(chosenIds, chosenVoiceEngine)
+                            RegenerateConfirmTarget.VOICE -> onRegenerateVoice(chosenIds, chosenVoiceEngine, apiKeyDraft)
                             RegenerateConfirmTarget.VOCALIZE ->
                                 onVocalizeStoryText(apiKeyDraft, alsoRegenVoiceAfterVocalize, chosenVoiceEngine)
                         }
@@ -2107,7 +2106,7 @@ private fun RecordVoiceSheet(
     storage: SomniaStorage?,
     voiceRecorder: VoiceRecorderController?,
     onDismiss: () -> Unit,
-    onSaveVoice: (String?, String, String, String?, Int, Map<VoiceMood, String>, VoiceEngine) -> Unit,
+    onSaveVoice: (String?, String, String, String?, Int, Map<VoiceMood, String>, VoiceEngine, String) -> Unit,
     onDeleteVoice: (String) -> Unit
 ) {
     val colors = LocalSomniaColors.current
@@ -2128,6 +2127,9 @@ private fun RecordVoiceSheet(
     }
     var moodSamples by remember(editingVoice?.id) {
         mutableStateOf(editingVoice?.moodSamples ?: emptyMap())
+    }
+    var geminiVoiceId by remember(editingVoice?.id) {
+        mutableStateOf(editingVoice?.geminiVoiceId ?: "")
     }
     var confirmDeleteVoice by remember { mutableStateOf(false) }
     var confirmSaveEdit by remember { mutableStateOf(false) }
@@ -2405,6 +2407,22 @@ private fun RecordVoiceSheet(
             )
         }
 
+        if (voiceEngine == VoiceEngine.GEMINI_FLASH_TTS) {
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedTextField(
+                value = geminiVoiceId,
+                onValueChange = { geminiVoiceId = it },
+                label = {
+                    Text(if (isFa) "شناسه صدای شبیه‌سازی گوگل (Gemini Voice ID - اختیاری)" else "Google Gemini Voice ID (Optional)")
+                },
+                placeholder = {
+                    Text(if (isFa) "خالی = استفاده خودکار از گوینده پیش‌فرض" else "Blank = use expressive default narrator")
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
         Spacer(modifier = Modifier.height(16.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -2437,7 +2455,8 @@ private fun RecordVoiceSheet(
                                 recordedFilePath,
                                 recordedDurationSec,
                                 moodSamples,
-                                voiceEngine
+                                voiceEngine,
+                                geminiVoiceId
                             )
                         }
                     }
@@ -2486,7 +2505,8 @@ private fun RecordVoiceSheet(
                     recordedFilePath,
                     recordedDurationSec,
                     moodSamples,
-                    voiceEngine
+                    voiceEngine,
+                    geminiVoiceId
                 )
             },
             onDismiss = { confirmSaveEdit = false }
@@ -2783,5 +2803,120 @@ private fun QuietActionRow(
             style = MaterialTheme.typography.titleMedium,
             color = colors.textPrimary
         )
+    }
+}
+
+@Composable
+private fun GeminiApiKeyInputWithGuide(
+    apiKey: String,
+    onApiKeyChange: (String) -> Unit,
+    uiLanguage: StoryLanguage,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalSomniaColors.current
+    val isFa = uiLanguage == StoryLanguage.FA
+    val uriHandler = LocalUriHandler.current
+    var isGuideExpanded by remember { mutableStateOf(false) }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = apiKey,
+            onValueChange = onApiKeyChange,
+            label = {
+                Text(
+                    text = if (isFa) "کلید Google Gemini API" else "Google Gemini API Key",
+                    color = colors.textSecondary
+                )
+            },
+            placeholder = {
+                Text(
+                    text = if (isFa) "شروع با AIzaSy... (یا خالی برای تست)" else "Starts with AIzaSy...",
+                    color = colors.textSecondary.copy(alpha = 0.6f)
+                )
+            },
+            trailingIcon = {
+                if (apiKey.isNotEmpty()) {
+                    IconButton(onClick = { onApiKeyChange("") }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "Clear",
+                            tint = colors.textSecondary
+                        )
+                    }
+                }
+            },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Instructional Guide Box
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.background.copy(alpha = 0.55f))
+                .border(1.dp, colors.divider, RoundedCornerShape(12.dp))
+                .padding(12.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { isGuideExpanded = !isGuideExpanded },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isFa) "💡 راهنمای دریافت رایگان کلید API" else "💡 How to get a free API Key",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.accent
+                )
+                Text(
+                    text = if (isGuideExpanded) "▲" else "▼",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
+                )
+            }
+
+            if (isGuideExpanded) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = if (isFa) {
+                        "۱. با حساب گوگل (Gmail) وارد Google AI Studio شوید.\n" +
+                        "۲. دکمه آبی‌رنگ «Create API key» را لمس کنید.\n" +
+                        "۳. کلید ایجادشده را کپی کرده و در کادر بالا قرار دهید.\n" +
+                        "• ساخت کلید کاملاً رایگان است و نیازی به کارت اعتباری ندارد."
+                    } else {
+                        "1. Sign in to Google AI Studio with your Google account.\n" +
+                        "2. Click the blue 'Create API key' button.\n" +
+                        "3. Copy the key and paste it into the field above.\n" +
+                        "• 100% free with generous daily quotas for personal use."
+                    },
+                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp),
+                    color = colors.textSecondary
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(colors.accent)
+                        .clickable {
+                            runCatching {
+                                uriHandler.openUri("https://aistudio.google.com/app/apikey")
+                            }
+                        }
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isFa) "🔗 باز کردن صفحه دریافت کلید در گوگل" else "🔗 Open Google AI Studio",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onAccent
+                    )
+                }
+            }
+        }
     }
 }

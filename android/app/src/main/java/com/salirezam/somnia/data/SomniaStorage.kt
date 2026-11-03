@@ -132,6 +132,7 @@ class SomniaStorage(private val context: Context) {
                 put("sampleSeconds", v.sampleSeconds)
                 put("isReady", v.isReady)
                 if (v.sampleFilePath != null) put("sampleFilePath", v.sampleFilePath)
+                if (v.geminiVoiceId.isNotEmpty()) put("geminiVoiceId", v.geminiVoiceId)
                 if (v.moodSamples.isNotEmpty()) {
                     val moodObj = JSONObject()
                     v.moodSamples.forEach { (mood, path) -> moodObj.put(mood.key, path) }
@@ -164,7 +165,8 @@ class SomniaStorage(private val context: Context) {
                 sampleSeconds = obj.optInt("sampleSeconds", 10),
                 isReady = obj.optBoolean("isReady", true),
                 sampleFilePath = path,
-                moodSamples = moods
+                moodSamples = moods,
+                geminiVoiceId = obj.optString("geminiVoiceId", "")
             )
         }
     }

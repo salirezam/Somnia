@@ -519,7 +519,8 @@ class SomniaViewModel : ViewModel() {
         sampleFilePath: String? = null,
         sampleSeconds: Int = 10,
         moodSamples: Map<VoiceMood, String> = emptyMap(),
-        engine: VoiceEngine = _state.value.selectedVoiceEngine
+        engine: VoiceEngine = _state.value.selectedVoiceEngine,
+        geminiVoiceId: String = ""
     ) {
         val cleanFa = nameFa.trim().ifEmpty { nameEn.trim() }
         val cleanEn = nameEn.trim().ifEmpty { cleanFa }
@@ -538,7 +539,8 @@ class SomniaViewModel : ViewModel() {
                         sampleSeconds = sampleSeconds.coerceAtLeast(1),
                         isReady = true,
                         sampleFilePath = sampleFilePath ?: existing.sampleFilePath,
-                        moodSamples = moodSamples.ifEmpty { existing.moodSamples }
+                        moodSamples = moodSamples.ifEmpty { existing.moodSamples },
+                        geminiVoiceId = geminiVoiceId.ifEmpty { existing.geminiVoiceId }
                     )
                 }
             } else {
@@ -549,7 +551,8 @@ class SomniaViewModel : ViewModel() {
                     sampleSeconds = sampleSeconds.coerceAtLeast(1),
                     isReady = true,
                     sampleFilePath = sampleFilePath,
-                    moodSamples = moodSamples
+                    moodSamples = moodSamples,
+                    geminiVoiceId = geminiVoiceId
                 )
                 current.voices + newVoice
             }
@@ -754,6 +757,11 @@ class SomniaViewModel : ViewModel() {
         }
     }
 
+    fun setGeminiApiKey(key: String) {
+        val trimmed = key.trim()
+        updateAndPersist { it.copy(geminiApiKey = trimmed) }
+    }
+
     fun vocalizeStoryText(
         storyId: String,
         geminiApiKey: String = _state.value.geminiApiKey,
@@ -930,7 +938,8 @@ class SomniaViewModel : ViewModel() {
                 destAudioFile = destAudio,
                 isFemaleVoice = isFemale,
                 engine = engine,
-                geminiApiKey = _state.value.geminiApiKey
+                geminiApiKey = _state.value.geminiApiKey,
+                geminiVoiceId = voiceProfile?.geminiVoiceId ?: ""
             )
             if (audioOk) {
                 anySuccess = true

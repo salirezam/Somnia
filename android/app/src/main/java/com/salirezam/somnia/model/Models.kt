@@ -26,6 +26,13 @@ enum class VoiceEngine(
         descFa = "شبیه‌سازی صدای فارسی با مدل nikravan/pocket-tts-farsi-v2 بدون صف GPU",
         descEn = "Native Persian zero-shot voice cloning on CPU (nikravan/pocket-tts-farsi-v2)"
     ),
+    GEMINI_FLASH_TTS(
+        key = "gemini_flash_tts",
+        labelFa = "گوینده استودیویی گوگل (Gemini 3.8 Flash TTS)",
+        labelEn = "Google Studio (Gemini 3.8 Flash TTS)",
+        descFa = "سنتز صدای باکیفیت و بازسازی صدا با مدل صوتی Gemini 3.8 Flash",
+        descEn = "Studio-grade expressive narration & voice cloning via Gemini 3.8 Flash"
+    ),
     GOOGLE_TTS(
         key = "google_tts",
         labelFa = "گوینده ابری گوگل (Google TTS)",
@@ -198,7 +205,8 @@ data class VoiceProfile(
     val sampleSeconds: Int,
     val isReady: Boolean,
     val sampleFilePath: String? = null,
-    val moodSamples: Map<VoiceMood, String> = emptyMap()
+    val moodSamples: Map<VoiceMood, String> = emptyMap(),
+    val geminiVoiceId: String = ""
 ) {
     fun displayName(lang: StoryLanguage): String =
         if (lang == StoryLanguage.FA) nameFa else nameEn

@@ -88,11 +88,13 @@ class SomniaViewModelTest {
                 VoiceMood.EXCITED to "/tmp/dad_excited.m4a",
                 VoiceMood.SCARY to "/tmp/dad_scary.m4a",
                 VoiceMood.SLEEPY to "/tmp/dad_sleepy.m4a"
-            )
+            ),
+            geminiVoiceId = "voice_dad_replicated_123"
         )
         val editedDad = vm.state.value.voices.first { it.id == "voice_dad" }
         assertEquals("صدای بابا علیرضا", editedDad.nameFa)
         assertEquals("Dad Alireza", editedDad.nameEn)
+        assertEquals("voice_dad_replicated_123", editedDad.geminiVoiceId)
         assertEquals(12, editedDad.sampleSeconds)
         assertEquals(
             listOf(VoiceMood.EXCITED, VoiceMood.SCARY, VoiceMood.SLEEPY),
@@ -158,8 +160,15 @@ class SomniaViewModelTest {
         vm.selectVoiceEngine(VoiceEngine.POCKET_TTS_FARSI)
         assertEquals(VoiceEngine.POCKET_TTS_FARSI, vm.state.value.selectedVoiceEngine)
 
+        vm.selectVoiceEngine(VoiceEngine.GEMINI_FLASH_TTS)
+        assertEquals(VoiceEngine.GEMINI_FLASH_TTS, vm.state.value.selectedVoiceEngine)
+
+        vm.setGeminiApiKey("AIzaSyTestApiKey123")
+        assertEquals("AIzaSyTestApiKey123", vm.state.value.geminiApiKey)
+
         assertEquals(VoiceEngine.LOCAL_SAMPLE, VoiceEngine.fromKey("local_sample"))
         assertEquals(VoiceEngine.POCKET_TTS_FARSI, VoiceEngine.fromKey("pocket_tts_farsi"))
+        assertEquals(VoiceEngine.GEMINI_FLASH_TTS, VoiceEngine.fromKey("gemini_flash_tts"))
         assertEquals(CoverEngine.POLLINATIONS_AI, CoverEngine.fromKey("pollinations_ai"))
     }
 

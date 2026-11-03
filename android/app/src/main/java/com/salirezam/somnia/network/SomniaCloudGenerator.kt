@@ -496,7 +496,8 @@ class SomniaCloudGenerator(
         destAudioFile: File,
         isFemaleVoice: Boolean = false,
         engine: VoiceEngine = VoiceEngine.OMNIVOICE,
-        geminiApiKey: String = ""
+        geminiApiKey: String = "",
+        geminiVoiceId: String = ""
     ): Boolean = withContext(Dispatchers.IO) {
         val vocalizedStoryText = if (language == StoryLanguage.FA && !PersianVocalizer.hasDiacritics(storyText)) {
             PersianVocalizer.vocalizePersianText(storyText, geminiApiKey)
@@ -522,6 +523,14 @@ class SomniaCloudGenerator(
             VoiceEngine.POCKET_TTS_FARSI -> tryPocketTtsFarsiCloud(
                 storyText = vocalizedStoryText,
                 voiceSampleFile = voiceSampleFile,
+                destAudioFile = destAudioFile,
+                isFemaleVoice = isFemaleVoice
+            )
+
+            VoiceEngine.GEMINI_FLASH_TTS -> tryGeminiFlashTts(
+                storyText = vocalizedStoryText,
+                geminiApiKey = geminiApiKey,
+                geminiVoiceId = geminiVoiceId,
                 destAudioFile = destAudioFile,
                 isFemaleVoice = isFemaleVoice
             )
@@ -697,6 +706,108 @@ class SomniaCloudGenerator(
             false
         } finally {
             tempWav?.delete()
+        }
+    }
+
+    private fun tryGeminiFlashTts(
+        storyText: String,
+        geminiApiKey: String,
+        geminiVoiceId: String,
+        destAudioFile: File,
+        isFemaleVoice: Boolean
+    ): Boolean {
+        if (geminiApiKey.isBlank()) return false
+        return try {
+            val cleanStoryText = storyText.replace(Regex("\\s+"), " ").trim()
+            if (cleanStoryText.isBlank()) return false
+
+            val encodedKey = URLEncoder.encode(geminiApiKey.trim(), "UTF-8")
+            val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent?key=$encodedKey")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 25_000
+                readTimeout = 75_000
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("Accept", "application/json")
+            }
+
+            // Custom Google AI Studio voice ID if set; otherwise expressive bedtime storyteller
+            val voiceName = if (geminiVoiceId.isNotBlank()) {
+                geminiVoiceId.trim()
+            } else if (isFemaleVoice) {
+                "Kore"
+            } else {
+                "Puck"
+            }
+
+            val payload = JSONObject().apply {
+                put("contents", JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("parts", JSONArray().apply {
+                            put(JSONObject().apply {
+                                put("text", cleanStoryText)
+                            })
+                        })
+                    })
+                })
+                put("generationConfig", JSONObject().apply {
+                    put("responseModalities", JSONArray().apply {
+                        put("AUDIO")
+                    })
+                    put("speechConfig", JSONObject().apply {
+                        put("voiceConfig", JSONObject().apply {
+                            put("prebuiltVoiceConfig", JSONObject().apply {
+                                put("voiceName", voiceName)
+                            })
+                        })
+                    })
+                })
+            }
+
+            conn.outputStream.use { os ->
+                os.write(payload.toString().toByteArray(Charsets.UTF_8))
+                os.flush()
+            }
+
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                conn.errorStream?.bufferedReader()?.use { it.readText() }
+                return false
+            }
+
+            val responseStr = conn.inputStream.bufferedReader().use { it.readText() }
+            val root = JSONObject(responseStr)
+            val candidates = root.optJSONArray("candidates") ?: return false
+            if (candidates.length() == 0) return false
+            val firstCandidate = candidates.getJSONObject(0)
+            val content = firstCandidate.optJSONObject("content") ?: return false
+            val parts = content.optJSONArray("parts") ?: return false
+            if (parts.length() == 0) return false
+
+            var audioBytes: ByteArray? = null
+            for (i in 0 until parts.length()) {
+                val part = parts.getJSONObject(i)
+                val inlineData = part.optJSONObject("inlineData")
+                if (inlineData != null) {
+                    val b64 = inlineData.optString("data", "")
+                    if (b64.isNotEmpty()) {
+                        audioBytes = runCatching {
+                            java.util.Base64.getDecoder().decode(b64)
+                        }.getOrElse {
+                            android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                        }
+                        break
+                    }
+                }
+            }
+
+            if (audioBytes == null || audioBytes.size < 512) return false
+            destAudioFile.parentFile?.mkdirs()
+            destAudioFile.writeBytes(audioBytes)
+            destAudioFile.exists() && destAudioFile.length() > 512
+        } catch (_: Exception) {
+            false
         }
     }
 
