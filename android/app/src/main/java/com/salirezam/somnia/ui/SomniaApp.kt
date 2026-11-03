@@ -3406,16 +3406,30 @@ private fun GeminiVoiceReplicationGuide(
                 Text(
                     text = if (isFa) {
                         "۱. دکمه زیر را لمس کنید تا صفحه تولید صدای گوگل باز شود.\n" +
-                        "۲. وارد حساب گوگل شده و گزینه «Create Replicated Voice» را انتخاب کنید.\n" +
-                        "۳. یک نمونه کوتاه از صدای خود را ضبط کرده و متن تأیید رضایت را بخوانید.\n" +
-                        "۴. شناسه ساخته‌شده (شروع با voice_...) را کپی کرده و در کادر بالا قرار دهید.\n" +
-                        "• در صورت خالی گذاشتن، جمینای با گوینده استاندارد استودیویی (Puck / Kore) قصه را می‌خواند."
+                        "۲. وارد حساب گوگل شوید. در منوی «Create new voice»:\n" +
+                        "   • گزینه «Voice replication»: برای شبیه‌سازی از روی نمونه صدا.\n" +
+                        "   • گزینه «Voice design»: ساخت صدای دلخواه بر اساس توصیف متنی (مثلاً صدای گرم و آرام پدرانه برای قصه شب).\n" +
+                        "۳. شناسه ساخته‌شده (شروع با voice_...) را کپی کرده و در کادر بالا قرار دهید.\n\n" +
+                        "⚠️ چرا گزینه Voice Replication در گوگل غیرفعال (Disabled) است؟\n" +
+                        "• گوگل به دلایل قوانین حریم خصوصی بیومتریک، قابلیت Voice Replication را در بریتانیا (UK)، اتحادیه اروپا (EEA) و هند غیرفعال کرده است.\n" +
+                        "• همچنین ذخیره دائم شناسه صدا در گوگل ممکن است به پروژه متصل به صورت‌حساب (Paid Cloud Project) نیاز داشته باشد.\n\n" +
+                        "💡 راه‌حل‌های پیشنهادی:\n" +
+                        "۱. از گزینه «Voice design» در همان صفحه برای توصیف و ساخت صدای دلخواه استفاده کنید.\n" +
+                        "۲. برای شبیه‌سازی ۱۰۰٪ واقعی از صدای خودتان، موتور صدا را روی «OmniVoice» بگذارید که درون خود برنامه و بدون هیچ محدودیت منطقه‌ای یا هزینه‌ای کار می‌کند.\n" +
+                        "۳. کادر بالا را خالی بگذارید تا جمینای با گوینده استاندارد و باکیفیت استودیویی (Puck / Kore) قصه را بخواند."
                     } else {
                         "1. Tap the button below to open Google AI Studio Voice Generator.\n" +
-                        "2. Sign in and select 'Create Replicated Voice'.\n" +
-                        "3. Record a short sample of your voice and read the consent statement.\n" +
-                        "4. Copy the generated Voice ID (starts with voice_...) and paste it above.\n" +
-                        "• If left blank, Gemini narrates using its studio storyteller (Puck / Kore)."
+                        "2. Under 'Create new voice':\n" +
+                        "   • 'Voice replication': Clones voice from recorded audio.\n" +
+                        "   • 'Voice design': Creates custom voice from text prompt descriptions.\n" +
+                        "3. Copy the generated Voice ID (starts with voice_...) and paste it above.\n\n" +
+                        "⚠️ Why is 'Voice replication' disabled / grayed out?\n" +
+                        "• Google restricts biometric voice cloning in the UK, EU/EEA, and India due to regional privacy laws.\n" +
+                        "• Persistent custom voice IDs may also require a linked paid Google Cloud project.\n\n" +
+                        "💡 Recommended Alternatives:\n" +
+                        "1. Select 'Voice design' to create a custom persona via natural language descriptions.\n" +
+                        "2. Switch the engine to 'OmniVoice' in Somnia for direct, region-free cloning from your mic recordings.\n" +
+                        "3. Leave blank to enjoy Gemini's natural studio narrators (Puck / Kore)."
                     },
                     style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp),
                     color = colors.textSecondary
