@@ -348,7 +348,19 @@ fun SomniaApp(
                     storage = storage,
                     voiceRecorder = voiceRecorder,
                     onDismiss = { viewModel.openRecordVoice(false) },
-                    onSaveVoice = viewModel::saveVoiceProfile,
+                    onSaveVoice = { id, nameFa, nameEn, path, secs, moods, engine, geminiId, scripts ->
+                        viewModel.saveVoiceProfile(
+                            existingId = id,
+                            nameFa = nameFa,
+                            nameEn = nameEn,
+                            sampleFilePath = path,
+                            sampleSeconds = secs,
+                            moodSamples = moods,
+                            engine = engine,
+                            geminiVoiceId = geminiId,
+                            customMoodScripts = scripts
+                        )
+                    },
                     onDeleteVoice = viewModel::deleteVoiceProfile
                 )
             }
@@ -2441,7 +2453,7 @@ private fun RecordVoiceSheet(
     storage: SomniaStorage?,
     voiceRecorder: VoiceRecorderController?,
     onDismiss: () -> Unit,
-    onSaveVoice: (String?, String, String, String?, Int, Map<VoiceMood, String>, VoiceEngine, String) -> Unit,
+    onSaveVoice: (String?, String, String, String?, Int, Map<VoiceMood, String>, VoiceEngine, String, Map<VoiceMood, String>) -> Unit,
     onDeleteVoice: (String) -> Unit
 ) {
     val colors = LocalSomniaColors.current
@@ -2462,6 +2474,9 @@ private fun RecordVoiceSheet(
     }
     var moodSamples by remember(editingVoice?.id) {
         mutableStateOf(editingVoice?.moodSamples ?: emptyMap())
+    }
+    var customMoodScripts by remember(editingVoice?.id) {
+        mutableStateOf(editingVoice?.customMoodScripts ?: emptyMap())
     }
     var geminiVoiceId by remember(editingVoice?.id) {
         mutableStateOf(editingVoice?.geminiVoiceId ?: "")
@@ -2518,8 +2533,6 @@ private fun RecordVoiceSheet(
             voiceRecorder?.stopPreview()
         }
     }
-
-    val sampleScript = "«${selectedMood.script(uiLanguage)}»"
 
     Column(
         modifier = Modifier
@@ -2613,40 +2626,85 @@ private fun RecordVoiceSheet(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        Text(
-            text = if (selectedMood == VoiceMood.CALM) {
-                if (isFa) "متن اصلی (لحن آرام شبانه):" else "Main script (calm bedtime voice):"
-            } else {
-                val mName = selectedMood.displayName(uiLanguage)
-                if (isFa) "متن اختیاری برای حالت «$mName»:" else "Optional script for \"$mName\" mood:"
-            },
-            style = MaterialTheme.typography.bodyMedium,
-            color = colors.textSecondary
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(colors.background.copy(alpha = 0.6f))
-                .border(1.dp, colors.divider, RoundedCornerShape(16.dp))
-                .padding(14.dp)
+        val defaultScript = selectedMood.script(uiLanguage)
+        val currentScript = customMoodScripts[selectedMood] ?: defaultScript
+        val isCustomized = customMoodScripts[selectedMood] != null && customMoodScripts[selectedMood] != defaultScript
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = sampleScript,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    lineHeight = 30.sp
-                ),
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (selectedMood == VoiceMood.CALM) {
+                        if (isFa) "متن نمونه برای خواندن (قابل ویرایش):" else "Sample script to read (editable):"
+                    } else {
+                        val mName = selectedMood.displayName(uiLanguage)
+                        if (isFa) "متن حالت «$mName» (قابل ویرایش):" else "\"$mName\" mood script (editable):"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = if (isFa) {
+                        "این متن را هنگام ضبط بخوانید یا متن دلخواه خود را بنویسید"
+                    } else {
+                        "Read aloud while recording or customize with your own text"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
+                )
+            }
+            if (isCustomized) {
+                Spacer(modifier = Modifier.width(8.dp))
+                QuietPillButton(
+                    text = if (isFa) "بازنشانی متن" else "Reset script",
+                    onClick = {
+                        customMoodScripts = customMoodScripts - selectedMood
+                    }
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+
+        OutlinedTextField(
+            value = currentScript,
+            onValueChange = { newText ->
+                customMoodScripts = customMoodScripts + (selectedMood to newText)
+            },
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 4,
+            maxLines = 8,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                lineHeight = 30.sp,
                 color = colors.textPrimary
             )
-        }
-        if (isFa) {
-            Spacer(modifier = Modifier.height(6.dp))
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text(
-                text = "✨ نشانه‌های اعراب و تلفظ دقیق برای شبیه‌سازی هرچه طبیعی‌تر لحن صدا درج شده‌اند.",
+                text = if (isFa) {
+                    "✨ می‌توانید متن، اعراب یا جملات را ویرایش کرده یا متن قصه دیگری بنویسید."
+                } else {
+                    "✨ You can edit words, diacritics, or paste custom text before recording."
+                },
                 style = MaterialTheme.typography.labelSmall,
-                color = colors.accent
+                color = colors.accent,
+                modifier = Modifier.weight(1f)
             )
+            if (isCustomized) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (isFa) "ویرایش‌شده ✏️" else "Edited ✏️",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.accent
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(14.dp))
@@ -2803,7 +2861,8 @@ private fun RecordVoiceSheet(
                                 recordedDurationSec,
                                 moodSamples,
                                 voiceEngine,
-                                geminiVoiceId
+                                geminiVoiceId,
+                                customMoodScripts
                             )
                         }
                     }
@@ -2853,7 +2912,8 @@ private fun RecordVoiceSheet(
                     recordedDurationSec,
                     moodSamples,
                     voiceEngine,
-                    geminiVoiceId
+                    geminiVoiceId,
+                    customMoodScripts
                 )
             },
             onDismiss = { confirmSaveEdit = false }

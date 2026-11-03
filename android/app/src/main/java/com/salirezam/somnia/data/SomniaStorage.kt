@@ -138,6 +138,11 @@ class SomniaStorage(private val context: Context) {
                     v.moodSamples.forEach { (mood, path) -> moodObj.put(mood.key, path) }
                     put("moodSamples", moodObj)
                 }
+                if (v.customMoodScripts.isNotEmpty()) {
+                    val scriptsObj = JSONObject()
+                    v.customMoodScripts.forEach { (mood, txt) -> scriptsObj.put(mood.key, txt) }
+                    put("moodScripts", scriptsObj)
+                }
             })
         }
     }
@@ -158,6 +163,17 @@ class SomniaStorage(private val context: Context) {
                     if (p.isNotEmpty()) moods[mood] = p
                 }
             }
+            val scriptsObj = obj.optJSONObject("moodScripts")
+            val scripts = mutableMapOf<VoiceMood, String>()
+            if (scriptsObj != null) {
+                val sKeys = scriptsObj.keys()
+                while (sKeys.hasNext()) {
+                    val k = sKeys.next()
+                    val mood = VoiceMood.fromKey(k) ?: continue
+                    val txt = scriptsObj.optString(k, "")
+                    if (txt.isNotEmpty()) scripts[mood] = txt
+                }
+            }
             VoiceProfile(
                 id = obj.getString("id"),
                 nameFa = obj.getString("nameFa"),
@@ -166,7 +182,8 @@ class SomniaStorage(private val context: Context) {
                 isReady = obj.optBoolean("isReady", true),
                 sampleFilePath = path,
                 moodSamples = moods,
-                geminiVoiceId = obj.optString("geminiVoiceId", "")
+                geminiVoiceId = obj.optString("geminiVoiceId", ""),
+                customMoodScripts = scripts
             )
         }
     }

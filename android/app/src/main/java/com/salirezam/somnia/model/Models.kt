@@ -206,13 +206,17 @@ data class VoiceProfile(
     val isReady: Boolean,
     val sampleFilePath: String? = null,
     val moodSamples: Map<VoiceMood, String> = emptyMap(),
-    val geminiVoiceId: String = ""
+    val geminiVoiceId: String = "",
+    val customMoodScripts: Map<VoiceMood, String> = emptyMap()
 ) {
     fun displayName(lang: StoryLanguage): String =
         if (lang == StoryLanguage.FA) nameFa else nameEn
 
     fun samplePathForMood(mood: VoiceMood): String? =
         moodSamples[mood] ?: sampleFilePath
+
+    fun sampleScriptForMood(mood: VoiceMood, lang: StoryLanguage): String =
+        customMoodScripts[mood]?.takeIf { it.isNotBlank() } ?: mood.script(lang)
 
     val recordedOptionalMoods: List<VoiceMood>
         get() = VoiceMood.optionalMoods.filter { !moodSamples[it].isNullOrEmpty() }

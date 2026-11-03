@@ -557,7 +557,8 @@ class SomniaViewModel : ViewModel() {
         sampleSeconds: Int = 10,
         moodSamples: Map<VoiceMood, String> = emptyMap(),
         engine: VoiceEngine = _state.value.selectedVoiceEngine,
-        geminiVoiceId: String = ""
+        geminiVoiceId: String = "",
+        customMoodScripts: Map<VoiceMood, String> = emptyMap()
     ) {
         val cleanFa = nameFa.trim().ifEmpty { nameEn.trim() }
         val cleanEn = nameEn.trim().ifEmpty { cleanFa }
@@ -577,7 +578,8 @@ class SomniaViewModel : ViewModel() {
                         isReady = true,
                         sampleFilePath = sampleFilePath ?: existing.sampleFilePath,
                         moodSamples = moodSamples.ifEmpty { existing.moodSamples },
-                        geminiVoiceId = geminiVoiceId.ifEmpty { existing.geminiVoiceId }
+                        geminiVoiceId = geminiVoiceId.ifEmpty { existing.geminiVoiceId },
+                        customMoodScripts = if (customMoodScripts.isNotEmpty()) customMoodScripts else existing.customMoodScripts
                     )
                 }
             } else {
@@ -589,7 +591,8 @@ class SomniaViewModel : ViewModel() {
                     isReady = true,
                     sampleFilePath = sampleFilePath,
                     moodSamples = moodSamples,
-                    geminiVoiceId = geminiVoiceId
+                    geminiVoiceId = geminiVoiceId,
+                    customMoodScripts = customMoodScripts
                 )
                 current.voices + newVoice
             }
@@ -660,7 +663,8 @@ class SomniaViewModel : ViewModel() {
         sampleFilePath: String? = null,
         sampleSeconds: Int = 10,
         moodSamples: Map<VoiceMood, String> = emptyMap(),
-        engine: VoiceEngine = _state.value.selectedVoiceEngine
+        engine: VoiceEngine = _state.value.selectedVoiceEngine,
+        customMoodScripts: Map<VoiceMood, String> = emptyMap()
     ) {
         saveVoiceProfile(
             existingId = null,
@@ -669,7 +673,8 @@ class SomniaViewModel : ViewModel() {
             sampleFilePath = sampleFilePath,
             sampleSeconds = sampleSeconds,
             moodSamples = moodSamples,
-            engine = engine
+            engine = engine,
+            customMoodScripts = customMoodScripts
         )
     }
 
@@ -966,6 +971,8 @@ class SomniaViewModel : ViewModel() {
             }
 
             val voiceProfile = voicesMap[voiceId]
+            val customCalmScript = voiceProfile?.customMoodScripts?.get(VoiceMood.CALM)?.takeIf { it.isNotBlank() }
+            val activeRefText = customCalmScript ?: refText
             val sampleFile = voiceProfile?.sampleFilePath?.let { File(it) }?.takeIf { it.exists() }
             val stamp = if (forceRegenerate) "_${System.currentTimeMillis() and 0xffff}" else ""
             val ext = if (engine == VoiceEngine.GOOGLE_TTS) "mp3" else "wav"
@@ -978,7 +985,7 @@ class SomniaViewModel : ViewModel() {
                 storyText = latestStory.text,
                 language = latestStory.language,
                 voiceSampleFile = sampleFile,
-                refText = refText,
+                refText = activeRefText,
                 destAudioFile = destAudio,
                 isFemaleVoice = isFemale,
                 engine = engine,

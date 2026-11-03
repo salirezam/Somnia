@@ -291,4 +291,27 @@ class SomniaViewModelTest {
         assertFalse(fallbackStory.enabledVoiceIds.contains("voice_dad"))
         assertEquals(fallbackStory.enabledVoiceIds.first(), fallbackStory.defaultVoiceId)
     }
+
+    @Test
+    fun customSampleVoiceTextsCanBeEditedAndPersisted() {
+        val vm = SomniaViewModel()
+        val customCalm = "این یک متن تستی کاملاً اختصاصی و آرامش‌بخش برای ضبط صدای بابا است."
+        val customExcited = "وای چه هیجان‌انگیز! متن تستی برای حالت هیجان‌زده."
+
+        vm.saveVoiceProfile(
+            existingId = "voice_dad",
+            nameFa = "صدای بابا",
+            nameEn = "Dad",
+            customMoodScripts = mapOf(
+                VoiceMood.CALM to customCalm,
+                VoiceMood.EXCITED to customExcited
+            )
+        )
+
+        val updatedDad = vm.state.value.voices.first { it.id == "voice_dad" }
+        assertEquals(customCalm, updatedDad.sampleScriptForMood(VoiceMood.CALM, StoryLanguage.FA))
+        assertEquals(customExcited, updatedDad.sampleScriptForMood(VoiceMood.EXCITED, StoryLanguage.FA))
+        // Uncustomized mood falls back to default script
+        assertEquals(VoiceMood.SLEEPY.scriptFa, updatedDad.sampleScriptForMood(VoiceMood.SLEEPY, StoryLanguage.FA))
+    }
 }
