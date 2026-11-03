@@ -901,9 +901,8 @@ class SomniaCloudGenerator(
 
     companion object {
         const val DEFAULT_OMNIVOICE_SPACE_URL = "https://k2-fsa-omnivoice.hf.space"
-        const val DEFAULT_REF_TEXT_FA =
-            "سلام عزیزم. امشب می‌خواهم برایت یک قصه‌ی قشنگ تعریف کنم. چشم‌هایت را ببند و خوب گوش کن. یکی بود، یکی نبود، غیر از خدا هیچ‌کس نبود."
-        const val DEFAULT_REF_TEXT_EN =
-            "Hello sweetheart. Tonight I'm going to tell you a lovely little story. Close your eyes, get cozy, and listen carefully."
+        // Must stay identical to the calm sample script users read aloud (VoiceMood.CALM).
+        const val DEFAULT_REF_TEXT_FA = com.salirezam.somnia.model.CALM_SCRIPT_FA
+        const val DEFAULT_REF_TEXT_EN = com.salirezam.somnia.model.CALM_SCRIPT_EN
     }
 }

@@ -2124,7 +2124,7 @@ private fun RecordVoiceSheet(
             text = if (editingVoice != null) {
                 if (isFa) "ویرایش صدا و حالت‌های احساسی" else "Edit voice & mood clips"
             } else {
-                if (isFa) "ضبط یا انتخاب نمونه صدا (۱۰ ثانیه)" else "Record or import voice sample (10s)"
+                if (isFa) "ضبط یا انتخاب نمونه صدا (حدود ۳۰ ثانیه)" else "Record or import voice sample (~30s)"
             },
             style = MaterialTheme.typography.titleLarge,
             color = colors.textPrimary

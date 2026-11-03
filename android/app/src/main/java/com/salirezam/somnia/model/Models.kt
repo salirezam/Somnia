@@ -82,6 +82,27 @@ enum class CoverEngine(
     }
 }
 
+/**
+ * Main (calm) voice-sample scripts (~30 s read-aloud). The same text is sent to the cloning engine as the
+ * reference transcript, so the user must read it as written. Richer text (all vowels, long and short
+ * sentences, a question, numbers, soft and plosive consonants) gives the cloning model more to learn from.
+ */
+const val CALM_SCRIPT_FA =
+    "سلام عزیزم، شب بخیر. امشب می‌خواهم برایت یک قصه‌ی قشنگ تعریف کنم. " +
+        "می‌دانی چرا ستاره‌ها شب‌ها چشمک می‌زنند؟ چون می‌خواهند به بچه‌هایی که خوب گوش می‌دهند، " +
+        "رازهای کوچکشان را بگویند. پس چشم‌هایت را آرام ببند و نفس عمیقی بکش. " +
+        "یکی بود، یکی نبود، زیر گنبد کبود، خرگوشی با گوش‌های بلند و نرم، " +
+        "سه شب پشت سر هم از میان جنگل سبز گذشت تا ماه را از نزدیک ببیند. " +
+        "حالا تو هم راحت بخواب؛ من همین‌جا کنارت هستم."
+
+const val CALM_SCRIPT_EN =
+    "Hello sweetheart, goodnight. Tonight I'm going to tell you a lovely little story. " +
+        "Do you know why the stars twinkle at night? Because they want to whisper their tiny secrets " +
+        "to children who listen well. So gently close your eyes and take a slow, deep breath. " +
+        "Once upon a time, under a velvet blue sky, a little rabbit with long, soft ears " +
+        "walked through the green forest for three nights in a row, just to see the moon up close. " +
+        "Now you can sleep easily too; I'm right here beside you."
+
 enum class VoiceMood(
     val key: String,
     val labelFa: String,
@@ -93,29 +114,39 @@ enum class VoiceMood(
         key = "calm",
         labelFa = "آرام (اصلی)",
         labelEn = "Calm (Main)",
-        scriptFa = "سلام عزیزم. امشب می‌خواهم برایت یک قصه‌ی قشنگ تعریف کنم. چشم‌هایت را ببند و خوب گوش کن. یکی بود، یکی نبود، غیر از خدا هیچ‌کس نبود.",
-        scriptEn = "Hello sweetheart. Tonight I'm going to tell you a lovely little story. Close your eyes, get cozy, and listen carefully."
+        scriptFa = CALM_SCRIPT_FA,
+        scriptEn = CALM_SCRIPT_EN
     ),
     EXCITED(
         key = "excited",
         labelFa = "هیجان‌زده",
         labelEn = "Excited",
-        scriptFa = "وای! باورت می‌شه؟ خرگوش کوچولو بالاخره دوستش رو پیدا کرد!",
-        scriptEn = "Wow! Can you believe it? The little bunny finally found his friend!"
+        scriptFa = "وای! باورت می‌شه؟ خرگوش کوچولو بالاخره دوستش رو پیدا کرد! " +
+            "اون‌قدر خوشحال شد که از ته دل خندید و دور درخت بلوط بزرگ دوید. " +
+            "نگاه کن، نگاه کن! یه ستاره‌ی طلایی درست بالای سرشون می‌درخشه!",
+        scriptEn = "Wow! Can you believe it? The little bunny finally found his friend! " +
+            "He was so happy that he laughed out loud and ran around the big oak tree. " +
+            "Look, look! A golden star is shining right above their heads!"
     ),
     SCARY(
         key = "scary",
         labelFa = "مرموز / ترسناک",
         labelEn = "Mysterious / Scary",
-        scriptFa = "یه‌دفعه، از توی تاریکی، یه صدای عجیب اومد…",
-        scriptEn = "Suddenly, out of the dark shadows, a strange sound echoed…"
+        scriptFa = "یه‌دفعه، از توی تاریکی، یه صدای عجیب اومد… " +
+            "خش‌خش برگ‌ها ساکت شد و باد از وزیدن ایستاد. " +
+            "کسی آهسته، خیلی آهسته، پشت درخت کهنسال قدم برمی‌داشت… و بعد، همه‌جا سکوت شد.",
+        scriptEn = "Suddenly, out of the dark shadows, a strange sound echoed… " +
+            "The rustling leaves went quiet and the wind stopped blowing. " +
+            "Someone was slowly, very slowly, stepping behind the ancient tree… and then, everything fell silent."
     ),
     SLEEPY(
         key = "sleepy",
         labelFa = "خواب‌آلود",
         labelEn = "Sleepy",
-        scriptFa = "حالا دیگه وقت خوابه… چشم‌هات رو ببند… شب بخیر عزیزم.",
-        scriptEn = "Now it's time to sleep… close your eyes… goodnight sweetheart."
+        scriptFa = "حالا دیگه وقت خوابه… پلک‌هام سنگین شده و نفس‌هام آروم و عمیق… " +
+            "چشم‌هات رو ببند… ماه داره بالای خونه مراقب همه‌مونه… شب بخیر عزیزم، خواب‌های قشنگ ببینی.",
+        scriptEn = "Now it's time to sleep… my eyelids are heavy and my breaths are slow and deep… " +
+            "close your eyes… the moon is watching over all of us… goodnight sweetheart, sweet dreams."
     );
 
     fun displayName(lang: StoryLanguage): String =
