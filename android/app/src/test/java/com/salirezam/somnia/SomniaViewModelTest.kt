@@ -155,7 +155,11 @@ class SomniaViewModelTest {
         vm.selectCoverEngine(CoverEngine.POLLINATIONS_AI)
         assertEquals(CoverEngine.POLLINATIONS_AI, vm.state.value.selectedCoverEngine)
 
+        vm.selectVoiceEngine(VoiceEngine.POCKET_TTS_FARSI)
+        assertEquals(VoiceEngine.POCKET_TTS_FARSI, vm.state.value.selectedVoiceEngine)
+
         assertEquals(VoiceEngine.LOCAL_SAMPLE, VoiceEngine.fromKey("local_sample"))
+        assertEquals(VoiceEngine.POCKET_TTS_FARSI, VoiceEngine.fromKey("pocket_tts_farsi"))
         assertEquals(CoverEngine.POLLINATIONS_AI, CoverEngine.fromKey("pollinations_ai"))
     }
 

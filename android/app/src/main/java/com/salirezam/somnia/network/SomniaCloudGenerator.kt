@@ -519,6 +519,13 @@ class SomniaCloudGenerator(
                 isFemaleVoice = isFemaleVoice
             )
 
+            VoiceEngine.POCKET_TTS_FARSI -> tryPocketTtsFarsiCloud(
+                storyText = vocalizedStoryText,
+                voiceSampleFile = voiceSampleFile,
+                destAudioFile = destAudioFile,
+                isFemaleVoice = isFemaleVoice
+            )
+
             VoiceEngine.GOOGLE_TTS -> tryGoogleTranslateTts(
                 storyText = vocalizedStoryText,
                 language = language,
@@ -565,6 +572,127 @@ class SomniaCloudGenerator(
             val endpoint = if (voiceSampleFile != null && voiceSampleFile.exists()) "_clone_fn" else "_design_fn"
             val audioUrl = awaitGradioResultUrl(endpoint, eventId, randomIp) ?: return false
             downloadFile(audioUrl, destAudioFile)
+        } catch (_: Exception) {
+            false
+        } finally {
+            tempWav?.delete()
+        }
+    }
+
+    private fun tryPocketTtsFarsiCloud(
+        storyText: String,
+        voiceSampleFile: File?,
+        destAudioFile: File,
+        isFemaleVoice: Boolean
+    ): Boolean {
+        var tempWav: File? = null
+        return try {
+            val cleanStoryText = storyText.replace(Regex("\\s+"), " ").trim()
+            val randomIp = "${11 + Random().nextInt(200)}.${1 + Random().nextInt(250)}.${1 + Random().nextInt(250)}.${1 + Random().nextInt(250)}"
+            val wavFile = if (voiceSampleFile != null && voiceSampleFile.exists() && voiceSampleFile.length() > 512) {
+                ensureWavFormat(voiceSampleFile).also {
+                    if (it != voiceSampleFile) tempWav = it
+                }
+            } else null
+
+            // 1. Primary Space: nikravan/pocket-tts-farsi-v2 (CPU)
+            val primaryOk = runCatching {
+                val uploadedPath = if (wavFile != null) {
+                    uploadAudioSample(wavFile, randomIp, POCKET_TTS_FARSI_SPACE_URL)
+                } else null
+
+                val voiceSource = if (uploadedPath != null) {
+                    "__CLONE_VOICE__"
+                } else if (isFemaleVoice) {
+                    POCKET_TTS_PRESET_NEWS
+                } else {
+                    POCKET_TTS_PRESET_HELLO
+                }
+                val uploadedVoiceObj: Any = if (uploadedPath != null) {
+                    JSONObject().apply {
+                        put("path", uploadedPath)
+                        put("meta", JSONObject().put("_type", "gradio.FileData"))
+                    }
+                } else {
+                    JSONObject.NULL
+                }
+                val dataArr = JSONArray().apply {
+                    put(cleanStoryText)
+                    put(voiceSource)
+                    put(uploadedVoiceObj)
+                    put(0.3)
+                    put(-2.0)
+                    put(24)
+                    put(5)
+                    put(5.0)
+                    put(0.15)
+                    put(0.3)
+                }
+                val eventId = postGradioCall(
+                    endpoint = "synthesize",
+                    payload = JSONObject().put("data", dataArr),
+                    forwardedIp = randomIp,
+                    spaceUrl = POCKET_TTS_FARSI_SPACE_URL
+                ) ?: return@runCatching false
+
+                val audioUrl = awaitGradioResultUrl(
+                    endpoint = "synthesize",
+                    eventId = eventId,
+                    forwardedIp = randomIp,
+                    spaceUrl = POCKET_TTS_FARSI_SPACE_URL,
+                    sseTimeoutMs = 180_000
+                ) ?: return@runCatching false
+
+                downloadFile(audioUrl, destAudioFile)
+            }.getOrDefault(false)
+
+            if (primaryOk) return true
+
+            // 2. Backup Mirror Space: hugging-apps/pocket-tts-farsi-demo
+            runCatching {
+                val uploadedPath = if (wavFile != null) {
+                    uploadAudioSample(wavFile, randomIp, POCKET_TTS_FARSI_BACKUP_SPACE_URL)
+                } else null
+
+                val voiceAudioObj = if (uploadedPath != null) {
+                    JSONObject().apply {
+                        put("path", uploadedPath)
+                        put("meta", JSONObject().put("_type", "gradio.FileData"))
+                    }
+                } else {
+                    JSONObject().apply {
+                        put("path", "https://github.com/gradio-app/gradio/raw/main/test/test_files/audio_sample.wav")
+                        put("url", "https://github.com/gradio-app/gradio/raw/main/test/test_files/audio_sample.wav")
+                        put("meta", JSONObject().put("_type", "gradio.FileData"))
+                    }
+                }
+                val dataArr = JSONArray().apply {
+                    put(cleanStoryText)
+                    put(voiceAudioObj)
+                    put(0.3)
+                    put(-2.0)
+                    put(25)
+                    put(5.0)
+                    put(0.15)
+                    put(true)
+                }
+                val eventId = postGradioCall(
+                    endpoint = "synthesize",
+                    payload = JSONObject().put("data", dataArr),
+                    forwardedIp = randomIp,
+                    spaceUrl = POCKET_TTS_FARSI_BACKUP_SPACE_URL
+                ) ?: return@runCatching false
+
+                val audioUrl = awaitGradioResultUrl(
+                    endpoint = "synthesize",
+                    eventId = eventId,
+                    forwardedIp = randomIp,
+                    spaceUrl = POCKET_TTS_FARSI_BACKUP_SPACE_URL,
+                    sseTimeoutMs = 180_000
+                ) ?: return@runCatching false
+
+                downloadFile(audioUrl, destAudioFile)
+            }.getOrDefault(false)
         } catch (_: Exception) {
             false
         } finally {
@@ -748,9 +876,13 @@ class SomniaCloudGenerator(
         }
     }
 
-    private fun uploadAudioSample(sampleFile: File, forwardedIp: String): String? {
+    private fun uploadAudioSample(
+        sampleFile: File,
+        forwardedIp: String,
+        spaceUrl: String = baseUrl
+    ): String? {
         val boundary = "----SomniaBoundary${UUID.randomUUID()}"
-        val url = URL("$baseUrl/gradio_api/upload")
+        val url = URL("$spaceUrl/gradio_api/upload")
         val conn = (url.openConnection() as HttpURLConnection).apply {
             connectTimeout = 20_000
             readTimeout = 30_000
@@ -831,8 +963,13 @@ class SomniaCloudGenerator(
         return postGradioCall("_design_fn", JSONObject().put("data", dataArr), forwardedIp)
     }
 
-    private fun postGradioCall(endpoint: String, payload: JSONObject, forwardedIp: String): String? {
-        val url = URL("$baseUrl/gradio_api/call/$endpoint")
+    private fun postGradioCall(
+        endpoint: String,
+        payload: JSONObject,
+        forwardedIp: String,
+        spaceUrl: String = baseUrl
+    ): String? {
+        val url = URL("$spaceUrl/gradio_api/call/$endpoint")
         val conn = (url.openConnection() as HttpURLConnection).apply {
             connectTimeout = 20_000
             readTimeout = 30_000
@@ -847,11 +984,17 @@ class SomniaCloudGenerator(
         return JSONObject(resp).optString("event_id").ifEmpty { null }
     }
 
-    private fun awaitGradioResultUrl(endpoint: String, eventId: String, forwardedIp: String): String? {
-        val url = URL("$baseUrl/gradio_api/call/$endpoint/$eventId")
+    private fun awaitGradioResultUrl(
+        endpoint: String,
+        eventId: String,
+        forwardedIp: String,
+        spaceUrl: String = baseUrl,
+        sseTimeoutMs: Int = 45_000
+    ): String? {
+        val url = URL("$spaceUrl/gradio_api/call/$endpoint/$eventId")
         val conn = (url.openConnection() as HttpURLConnection).apply {
             connectTimeout = 20_000
-            readTimeout = 45_000
+            readTimeout = sseTimeoutMs
             requestMethod = "GET"
             setRequestProperty("X-Forwarded-For", forwardedIp)
             setRequestProperty("Accept", "text/event-stream")
@@ -874,7 +1017,7 @@ class SomniaCloudGenerator(
                         if (directUrl.startsWith("http")) return directUrl
                         val serverPath = fileObj.optString("path", "")
                         if (serverPath.isNotEmpty()) {
-                            return "$baseUrl/gradio_api/file=$serverPath"
+                            return "$spaceUrl/gradio_api/file=$serverPath"
                         }
                         return null
                     } else if (lastEvent == "error") {
@@ -901,6 +1044,12 @@ class SomniaCloudGenerator(
 
     companion object {
         const val DEFAULT_OMNIVOICE_SPACE_URL = "https://k2-fsa-omnivoice.hf.space"
+        const val POCKET_TTS_FARSI_SPACE_URL = "https://nikravan-pocket-tts-farsi-v2.hf.space"
+        const val POCKET_TTS_FARSI_BACKUP_SPACE_URL = "https://hugging-apps-pocket-tts-farsi-demo.hf.space"
+        private const val POCKET_TTS_SNAPSHOT_DIR =
+            "/root/.cache/huggingface/hub/models--mehdi-hf--pocket-tts-farsi-v2/snapshots/e87097ed98edb8bd9c9bcabe9b575a51a466d0e4/samples"
+        const val POCKET_TTS_PRESET_HELLO = "$POCKET_TTS_SNAPSHOT_DIR/hello.wav"
+        const val POCKET_TTS_PRESET_NEWS = "$POCKET_TTS_SNAPSHOT_DIR/news_paragraph.wav"
         // Must stay identical to the calm sample script users read aloud (VoiceMood.CALM).
         const val DEFAULT_REF_TEXT_FA = com.salirezam.somnia.model.CALM_SCRIPT_FA
         const val DEFAULT_REF_TEXT_EN = com.salirezam.somnia.model.CALM_SCRIPT_EN

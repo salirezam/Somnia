@@ -19,6 +19,13 @@ enum class VoiceEngine(
         descFa = "شبیه‌سازی لحن و صدای نمونه ضبط‌شده با مدل ابری OmniVoice",
         descEn = "Zero-shot voice cloning on Hugging Face OmniVoice Space"
     ),
+    POCKET_TTS_FARSI(
+        key = "pocket_tts_farsi",
+        labelFa = "Pocket-TTS Farsi v2 (شبیه‌سازی صدای فارسی CPU)",
+        labelEn = "Pocket-TTS Farsi v2 (Persian Cloning CPU)",
+        descFa = "شبیه‌سازی صدای فارسی با مدل nikravan/pocket-tts-farsi-v2 بدون صف GPU",
+        descEn = "Native Persian zero-shot voice cloning on CPU (nikravan/pocket-tts-farsi-v2)"
+    ),
     GOOGLE_TTS(
         key = "google_tts",
         labelFa = "گوینده ابری گوگل (Google TTS)",
