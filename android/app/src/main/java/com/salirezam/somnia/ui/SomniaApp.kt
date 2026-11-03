@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,13 +15,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Book
@@ -934,6 +940,9 @@ private fun NowPlayingSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .imePadding()
             .padding(horizontal = 28.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -1069,6 +1078,7 @@ private fun NowPlayingSheet(
                     .clip(RoundedCornerShape(16.dp))
                     .background(colors.background.copy(alpha = 0.55f))
                     .clickable { showStoryText = false }
+                    .verticalScroll(rememberScrollState())
                     .padding(20.dp)
             ) {
                 Text(
@@ -1300,7 +1310,11 @@ private fun NowPlayingSheet(
             },
             text = {
                 if (pendingTarget == RegenerateConfirmTarget.VOCALIZE) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                    ) {
                         Text(
                             text = if (isFa) {
                                 "آیا مطمئن هستید که می‌خواهید نشانه‌های اعراب و تلفظ (فتحه َ، کسره ِ، ضمه ُ و کسره اضافه) با سرویس هوش مصنوعی گوگل به متن قصه اضافه شود؟"
@@ -1358,7 +1372,11 @@ private fun NowPlayingSheet(
                         }
                     }
                 } else if (pendingTarget == RegenerateConfirmTarget.COVERS) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                    ) {
                         Text(
                             text = if (isFa) {
                                 "کدام موتور برای ساخت تصاویر ۴ صحنه این قصه استفاده شود؟"
@@ -1407,7 +1425,11 @@ private fun NowPlayingSheet(
                     }
                 } else {
                     val candidateVoices = voices.filter { it.id in story.enabledVoiceIds }.ifEmpty { voices }
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                    ) {
                         Text(
                             text = if (isFa) "۱. موتور تولید صدا:" else "1. Voice generation engine:",
                             style = MaterialTheme.typography.bodyMedium,
@@ -1653,6 +1675,9 @@ private fun AddStorySheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .imePadding()
             .padding(horizontal = 24.dp, vertical = 16.dp)
     ) {
         Text(
@@ -1732,10 +1757,13 @@ private fun AddStorySheet(
             Text(
                 text = if (isFa) "موتور صدا" else "Voice engine",
                 style = MaterialTheme.typography.bodyMedium,
-                color = colors.textSecondary
+                color = colors.textSecondary,
+                modifier = Modifier.weight(1f)
             )
+            Spacer(modifier = Modifier.width(8.dp))
             QuietPillButton(
                 text = voiceEngine.displayName(uiLanguage),
+                modifier = Modifier.widthIn(max = 220.dp),
                 onClick = {
                     val all = VoiceEngine.entries
                     voiceEngine = all[(voiceEngine.ordinal + 1) % all.size]
@@ -1752,10 +1780,13 @@ private fun AddStorySheet(
             Text(
                 text = if (isFa) "موتور تصویر" else "Cover engine",
                 style = MaterialTheme.typography.bodyMedium,
-                color = colors.textSecondary
+                color = colors.textSecondary,
+                modifier = Modifier.weight(1f)
             )
+            Spacer(modifier = Modifier.width(8.dp))
             QuietPillButton(
                 text = coverEngine.displayName(uiLanguage),
+                modifier = Modifier.widthIn(max = 220.dp),
                 onClick = {
                     val all = CoverEngine.entries
                     coverEngine = all[(coverEngine.ordinal + 1) % all.size]
@@ -1940,6 +1971,8 @@ private fun VoicePickerSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
             .padding(horizontal = 24.dp, vertical = 12.dp)
     ) {
         Text(
@@ -2082,6 +2115,9 @@ private fun RecordVoiceSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .imePadding()
             .padding(horizontal = 24.dp, vertical = 16.dp)
     ) {
         Text(
@@ -2116,7 +2152,9 @@ private fun RecordVoiceSheet(
         Spacer(modifier = Modifier.height(8.dp))
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             VoiceMood.entries.forEach { mood ->
@@ -2156,7 +2194,9 @@ private fun RecordVoiceSheet(
                     Text(
                         text = label,
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (isSelected) colors.accent else colors.textPrimary
+                        color = if (isSelected) colors.accent else colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -2279,10 +2319,13 @@ private fun RecordVoiceSheet(
             Text(
                 text = if (isFa) "موتور ساخت صدای قصه‌ها:" else "Story generation engine:",
                 style = MaterialTheme.typography.bodyMedium,
-                color = colors.textSecondary
+                color = colors.textSecondary,
+                modifier = Modifier.weight(1f)
             )
+            Spacer(modifier = Modifier.width(8.dp))
             QuietPillButton(
                 text = voiceEngine.displayName(uiLanguage),
+                modifier = Modifier.widthIn(max = 220.dp),
                 onClick = {
                     val all = VoiceEngine.entries
                     voiceEngine = all[(voiceEngine.ordinal + 1) % all.size]
@@ -2459,6 +2502,9 @@ private fun NewPlaylistSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .imePadding()
             .padding(horizontal = 24.dp, vertical = 16.dp)
     ) {
         Text(
@@ -2614,22 +2660,25 @@ private fun SamplePlayPauseButton(
 @Composable
 private fun QuietPillButton(
     text: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val colors = LocalSomniaColors.current
     Box(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(24.dp))
             .border(1.dp, colors.divider, RoundedCornerShape(24.dp))
             .background(colors.background.copy(alpha = 0.45f))
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelMedium,
-            color = colors.textPrimary
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
