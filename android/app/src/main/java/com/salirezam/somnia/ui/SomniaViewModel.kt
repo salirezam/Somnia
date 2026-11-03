@@ -15,6 +15,7 @@ import com.salirezam.somnia.model.VoiceMood
 import com.salirezam.somnia.model.VoiceProfile
 import com.salirezam.somnia.model.buildStoryIllustrationPrompt
 import com.salirezam.somnia.model.buildStoryScenes
+import com.salirezam.somnia.network.PersianVocalizer
 import com.salirezam.somnia.network.SomniaCloudGenerator
 import com.salirezam.somnia.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,6 +50,8 @@ data class SomniaUiState(
     val sleepTimerRemainingSeconds: Int? = 20 * 60,
     val selectedVoiceEngine: VoiceEngine = VoiceEngine.OMNIVOICE,
     val selectedCoverEngine: CoverEngine = CoverEngine.SOMNIA_CARTOON,
+    val geminiApiKey: String = "",
+    val isVocalizingText: Boolean = false,
     val lastGenerationMessage: String? = null,
     val generatingStoryIds: Set<String> = emptySet(),
     val editingVoice: VoiceProfile? = null,
@@ -647,6 +650,99 @@ class SomniaViewModel : ViewModel() {
         }
     }
 
+    fun vocalizeStoryText(
+        storyId: String,
+        geminiApiKey: String = _state.value.geminiApiKey,
+        alsoRegenerateVoice: Boolean = false,
+        voiceEngine: VoiceEngine = _state.value.selectedVoiceEngine
+    ) {
+        val somniaStorage = storage ?: return
+        val story = _state.value.stories.find { it.id == storyId } ?: return
+        if (storyId in _state.value.generatingStoryIds) return
+
+        updateAndPersist {
+            it.copy(
+                geminiApiKey = geminiApiKey.trim(),
+                selectedVoiceEngine = voiceEngine,
+                isVocalizingText = true,
+                lastGenerationMessage = null,
+                generatingStoryIds = it.generatingStoryIds + storyId
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val vocalized = PersianVocalizer.vocalizePersianText(story.text, geminiApiKey.trim())
+                updateStoryById(storyId) { s ->
+                    val existingCoverPaths = s.scenes.associate { sc -> sc.index to sc.localImagePath }
+                    val updatedScenes = buildStoryScenes(s.title, vocalized, s.illustration.motif).map { sc ->
+                        sc.copy(localImagePath = existingCoverPaths[sc.index])
+                    }
+                    s.copy(
+                        text = vocalized,
+                        scenes = updatedScenes
+                    )
+                }
+
+                val isFa = _state.value.uiLanguage == StoryLanguage.FA
+                if (alsoRegenerateVoice) {
+                    val ok = generateStoryVoicesInternal(
+                        somniaStorage = somniaStorage,
+                        storyId = storyId,
+                        forceRegenerate = true,
+                        targetVoiceIds = listOf(_state.value.activeVoiceId),
+                        engine = voiceEngine
+                    )
+                    val engineName = voiceEngine.displayName(_state.value.uiLanguage)
+                    val msg = if (ok) {
+                        if (isFa) "متن قصه با سرویس هوش مصنوعی گوگل اعراب‌گذاری شد و صدای قصه با «$engineName» بازسازی شد."
+                        else "Story vocalized with Google AI diacritics and audio regenerated via \"$engineName\"."
+                    } else {
+                        if (isFa) "متن قصه اعراب‌گذاری شد، اما موتور «$engineName» برای بازسازی صدا پاسخ نداد."
+                        else "Story text vocalized with diacritics, but voice engine \"$engineName\" did not respond."
+                    }
+                    _state.update { it.copy(lastGenerationMessage = msg) }
+                } else {
+                    val msg = if (isFa) {
+                        "اعراب‌گذاری هوشمند متن فارسی (حرکت‌گذاری گوگل) انجام شد."
+                    } else {
+                        "Persian diacritics (Google AI vocalization) applied to story text."
+                    }
+                    _state.update { it.copy(lastGenerationMessage = msg) }
+                }
+            } finally {
+                _state.update {
+                    it.copy(
+                        isVocalizingText = false,
+                        generatingStoryIds = it.generatingStoryIds - storyId
+                    )
+                }
+            }
+        }
+    }
+
+    fun vocalizeDraftText(
+        rawText: String,
+        geminiApiKey: String = _state.value.geminiApiKey,
+        onResult: (String) -> Unit
+    ) {
+        if (rawText.isBlank() || _state.value.isVocalizingText) return
+        updateAndPersist {
+            it.copy(
+                geminiApiKey = geminiApiKey.trim(),
+                isVocalizingText = true
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val vocalized = PersianVocalizer.vocalizePersianText(rawText, geminiApiKey.trim())
+                onResult(vocalized)
+            } finally {
+                _state.update { it.copy(isVocalizingText = false) }
+            }
+        }
+    }
+
     fun generateStoryAssets(
         storyId: String,
         voiceEngine: VoiceEngine = _state.value.selectedVoiceEngine,
@@ -658,6 +754,17 @@ class SomniaViewModel : ViewModel() {
 
         viewModelScope.launch {
             try {
+                val curStory = _state.value.stories.find { it.id == storyId }
+                if (curStory != null && curStory.language == StoryLanguage.FA && !PersianVocalizer.hasDiacritics(curStory.text)) {
+                    val vocalized = PersianVocalizer.vocalizePersianText(curStory.text, _state.value.geminiApiKey)
+                    updateStoryById(storyId) { s ->
+                        val existingCoverPaths = s.scenes.associate { sc -> sc.index to sc.localImagePath }
+                        val updatedScenes = buildStoryScenes(s.title, vocalized, s.illustration.motif).map { sc ->
+                            sc.copy(localImagePath = existingCoverPaths[sc.index])
+                        }
+                        s.copy(text = vocalized, scenes = updatedScenes)
+                    }
+                }
                 generateSceneCoversInternal(
                     somniaStorage = somniaStorage,
                     storyId = storyId,
@@ -718,7 +825,8 @@ class SomniaViewModel : ViewModel() {
                 refText = refText,
                 destAudioFile = destAudio,
                 isFemaleVoice = isFemale,
-                engine = engine
+                engine = engine,
+                geminiApiKey = _state.value.geminiApiKey
             )
             if (audioOk) {
                 anySuccess = true
@@ -881,23 +989,26 @@ private fun createInitialStory(
 }
 
 fun builtInStoryDefaultText(storyId: String): String? = when (storyId) {
-    "story_bunny" ->
+    "story_bunny" -> PersianVocalizer.vocalizeWithGooglePhoneticsAndLexicon(
         "یکی بود، یکی نبود، زیر گنبد کبود، در جنگلی سبز و آرام خرگوش کوچولویی به اسم پنبه زندگی می‌کرد. پنبه گوش‌های دراز و نرم داشت و هر روز عصر وقتی خورشید پشت تپه‌های مخملی غروب می‌کرد، کنار جویبار می‌نشست و به صدای آرام آب گوش می‌داد.\n" +
             "یک شب که آسمان پر از ستاره‌های درخشان شده بود، پنبه دید یک ستاره‌ی نقره‌ای بالای درخت بلوط کهنسال چشمک می‌زند. او با کنجکاوی و شادی از تپه‌ی خزه‌پوش بالا رفت تا به ستاره نزدیک‌تر شود و نور گرم و مهربانش را از نزدیک ببیند.\n" +
             "ناگهان از لابه‌لای شاخه‌های تاریک، صدای خش‌خش نرمی آمد و چند کرم شب‌تاب طلایی دور پنبه شروع به رقصیدن کردند. کرم‌های شب‌تاب راه لانه را مثل فانوس‌های کوچک برایش روشن کردند و گفتند که ستاره‌ی نقره‌ای هر شب مراقب خواب همه‌ی بچه‌های جنگل است.\n" +
             "پنبه با دلی آرام به لانه‌ی گرم و نرمش برگشت و پتوی برگی‌اش را روی خودش کشید. او آرزوهای قشنگش را آهسته در گوش نسیم شبانه زمزمه کرد، چشم‌هایش را بست و با لبخندی شیرین به خوابی عمیق و آرام فرو رفت."
+    )
 
-    "story_bear" ->
+    "story_bear" -> PersianVocalizer.vocalizeWithGooglePhoneticsAndLexicon(
         "در دامنه‌ی کوهستان برفی، خرس قهوه‌ای کوچکی به اسم فندق در کلبه‌ی چوبی و گرمش زندگی می‌کرد. هر شب وقتی مادرش چراغ نفتی را کم‌نور می‌کرد، فندق شال‌گردن پشمی‌اش را دور گردنش می‌پیچید و از پشت پنجره به ماه گرد و طلایی نگاه می‌کرد.\n" +
             "امشب یک ابر پنبه‌ای و سفید درست جلوی پنجره‌ی اتاق فندق پایین آمد و آرام ایستاد. فندق با خوشحالی روی ابر نرم پرید و ابر مثل یک قایق آرام در دریای سرمه‌ای آسمان به سمت ماه حرکت کرد.\n" +
             "در میانه‌ی راه، ستاره‌های کوچک دور ابر جمع شدند و با صدای بلورین و آرام برای فندق قصه گفتند. نسیم شبانه بوی کاج و عسل می‌داد و تمام آسمان پر از نور ملایم و طلایی شده بود.\n" +
             "وقتی ابر دوباره فندق را به تخت‌خواب گرمش برگرداند، پلک‌های خرس کوچولو سنگین شده بود. او خمیازه‌ی نرمی کشید، سرش را روی بالش پر گذاشت و تا صبح خواب سفرهای قشنگ به آسمان را دید."
+    )
 
-    "story_lullaby" ->
+    "story_lullaby" -> PersianVocalizer.vocalizeWithGooglePhoneticsAndLexicon(
         "وقتی چراغ‌های خانه‌ها یکی‌یکی خاموش می‌شوند و سکوت شیرین شب همه‌جا را پر می‌کند، جنگل قدیمی بیدار می‌شود تا لالایی شبانه‌اش را بخواند. برگ‌های درخت بید با وزش نسیم خنک به هم می‌خورند و آهنگی ملایم و آرام می‌سازند.\n" +
             "بر فراز بلندترین شاخه‌ی درخت بید، جغد دانا و مهربانی با پرهای نقره‌ای نشسته است. او فانوس کوچکش را روشن می‌کند تا هیچ پرنده و سنجاب کوچولویی از تاریکی شب نترسد.\n" +
             "جغد مهربان آرام‌ترین لالایی جنگل را آغاز می‌کند؛ صدایی گرم و دل‌نشین که از میان درختان می‌گذرد و به اتاق همه‌ی بچه‌ها می‌رسد. با هر نت از این لالایی، گل‌های شب‌بو عطر خوشی در هوا پخش می‌کنند و ستاره‌ها نورشان را ملایم‌تر می‌کنند.\n" +
             "حالا دیگر تمام جوجه‌ها و سنجاب‌های جنگل در لانه‌هایشان چشم‌هایشان را بسته‌اند. وقت خواب است عزیزم؛ چشم‌های قشنگت را ببند و بگذار لالایی شبانه تو را به دنیای رویاهای شیرین ببرد."
+    )
 
     "story_cotton_en" ->
         "Once upon a time, in a quiet emerald forest surrounded by misty hills, there lived a little white bunny named Cotton. Every evening when the golden sun dipped below the horizon, the forest grew peaceful and still.\n" +

@@ -220,6 +220,7 @@ fun SomniaApp(
                     sleepTimerMinutes = state.sleepTimerMinutes,
                     selectedVoiceEngine = state.selectedVoiceEngine,
                     selectedCoverEngine = state.selectedCoverEngine,
+                    geminiApiKey = state.geminiApiKey,
                     lastGenerationMessage = state.lastGenerationMessage,
                     onClearGenerationMessage = viewModel::clearGenerationMessage,
                     onClose = { viewModel.openPlayerSheet(false) },
@@ -233,6 +234,9 @@ fun SomniaApp(
                     },
                     onRegenerateCovers = { engine ->
                         viewModel.regenerateStoryCovers(activeStory.id, engine)
+                    },
+                    onVocalizeStoryText = { apiKey, alsoRegenVoice, engine ->
+                        viewModel.vocalizeStoryText(activeStory.id, apiKey, alsoRegenVoice, engine)
                     }
                 )
             }
@@ -250,6 +254,11 @@ fun SomniaApp(
                     voices = state.voices,
                     selectedVoiceEngine = state.selectedVoiceEngine,
                     selectedCoverEngine = state.selectedCoverEngine,
+                    geminiApiKey = state.geminiApiKey,
+                    isVocalizing = state.isVocalizingText,
+                    onVocalizeDraft = { draftText, apiKey, onDone ->
+                        viewModel.vocalizeDraftText(draftText, apiKey, onDone)
+                    },
                     onDismiss = { viewModel.openAddStory(false) },
                     onSave = viewModel::addStory
                 )
@@ -771,7 +780,8 @@ private fun MiniPlayerBar(
 
 private enum class RegenerateConfirmTarget {
     COVERS,
-    VOICE
+    VOICE,
+    VOCALIZE
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -789,6 +799,7 @@ private fun NowPlayingSheet(
     sleepTimerMinutes: Int?,
     selectedVoiceEngine: VoiceEngine,
     selectedCoverEngine: CoverEngine,
+    geminiApiKey: String,
     lastGenerationMessage: String?,
     onClearGenerationMessage: () -> Unit,
     onClose: () -> Unit,
@@ -798,7 +809,8 @@ private fun NowPlayingSheet(
     onCycleSleepTimer: () -> Unit,
     onSelectVoice: (String) -> Unit,
     onRegenerateVoice: (List<String>, VoiceEngine) -> Unit,
-    onRegenerateCovers: (CoverEngine) -> Unit
+    onRegenerateCovers: (CoverEngine) -> Unit,
+    onVocalizeStoryText: (String, Boolean, VoiceEngine) -> Unit
 ) {
     val colors = LocalSomniaColors.current
     val isFa = uiLanguage == StoryLanguage.FA
@@ -820,6 +832,12 @@ private fun NowPlayingSheet(
     }
     var chosenCoverEngine by remember(selectedCoverEngine) {
         mutableStateOf(selectedCoverEngine)
+    }
+    var apiKeyDraft by remember(geminiApiKey) {
+        mutableStateOf(geminiApiKey)
+    }
+    var alsoRegenVoiceAfterVocalize by remember {
+        mutableStateOf(true)
     }
 
     Column(
@@ -846,6 +864,24 @@ private fun NowPlayingSheet(
                     onDismissRequest = { isOptionsMenuOpen = false },
                     modifier = Modifier.background(colors.surface)
                 ) {
+                    if (story.language == StoryLanguage.FA) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (isFa) "اعراب‌گذاری هوشمند متن (Google AI)..." else "Vocalize Persian text (Google AI)...",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textPrimary
+                                )
+                            },
+                            enabled = !isGenerating,
+                            onClick = {
+                                isOptionsMenuOpen = false
+                                apiKeyDraft = geminiApiKey
+                                chosenVoiceEngine = selectedVoiceEngine
+                                confirmTarget = RegenerateConfirmTarget.VOCALIZE
+                            }
+                        )
+                    }
                     DropdownMenuItem(
                         text = {
                             Text(
@@ -918,6 +954,17 @@ private fun NowPlayingSheet(
                     text = currentScene.excerpt.ifBlank { story.text },
                     style = MaterialTheme.typography.bodyLarge,
                     color = colors.textPrimary
+                )
+            }
+            if (story.language == StoryLanguage.FA && !isGenerating) {
+                Spacer(modifier = Modifier.height(8.dp))
+                QuietPillButton(
+                    text = if (isFa) "اعراب‌گذاری هوشمند متن (Google AI)" else "AI Vocalize Persian Text",
+                    onClick = {
+                        apiKeyDraft = geminiApiKey
+                        chosenVoiceEngine = selectedVoiceEngine
+                        confirmTarget = RegenerateConfirmTarget.VOCALIZE
+                    }
                 )
             }
         } else {
@@ -1105,6 +1152,8 @@ private fun NowPlayingSheet(
                 if (isFa) "انتخاب موتور تصویرسازی صحنه‌ها" else "Choose cover illustration engine"
             RegenerateConfirmTarget.VOICE ->
                 if (isFa) "انتخاب موتور و صدا برای ساخت مجدد" else "Choose voice engine & narrators"
+            RegenerateConfirmTarget.VOCALIZE ->
+                if (isFa) "تأیید اعراب‌گذاری هوشمند متن (Google AI)" else "Confirm Persian AI Vocalization"
         }
 
         AlertDialog(
@@ -1118,7 +1167,65 @@ private fun NowPlayingSheet(
                 )
             },
             text = {
-                if (pendingTarget == RegenerateConfirmTarget.COVERS) {
+                if (pendingTarget == RegenerateConfirmTarget.VOCALIZE) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = if (isFa) {
+                                "آیا مطمئن هستید که می‌خواهید نشانه‌های اعراب و تلفظ (فتحه َ، کسره ِ، ضمه ُ و کسره اضافه) با سرویس هوش مصنوعی گوگل به متن قصه اضافه شود؟"
+                            } else {
+                                "Add Persian vocalization diacritics (a, e, o, ezafe) to this story's text using Google AI services?"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textSecondary
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = apiKeyDraft,
+                            onValueChange = { apiKeyDraft = it },
+                            label = {
+                                Text(
+                                    if (isFa) "کلید Google Gemini API (اختیاری)"
+                                    else "Google Gemini API Key (Optional)"
+                                )
+                            },
+                            placeholder = {
+                                Text(
+                                    if (isFa) "خالی = استفاده رایگان از سرویس تلفظ گوگل"
+                                    else "Blank = free Google Neural Phonetics"
+                                )
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { alsoRegenVoiceAfterVocalize = !alsoRegenVoiceAfterVocalize }
+                                .padding(vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (isFa) {
+                                    "بازسازی خودکار صدای قصه پس از اعراب‌گذاری"
+                                } else {
+                                    "Regenerate story audio after vocalizing"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clip(CircleShape)
+                                    .background(if (alsoRegenVoiceAfterVocalize) colors.accent else colors.divider)
+                            )
+                        }
+                    }
+                } else if (pendingTarget == RegenerateConfirmTarget.COVERS) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Text(
                             text = if (isFa) {
@@ -1288,7 +1395,12 @@ private fun NowPlayingSheet(
             },
             confirmButton = {
                 QuietPillButton(
-                    text = if (isFa) "بله، ساخته شود" else "Yes, generate",
+                    text = when (pendingTarget) {
+                        RegenerateConfirmTarget.VOCALIZE ->
+                            if (isFa) "بله، اعراب‌گذاری شود" else "Yes, vocalize"
+                        else ->
+                            if (isFa) "بله، ساخته شود" else "Yes, generate"
+                    },
                     onClick = {
                         val action = pendingTarget
                         val chosenIds = voices.map { it.id }.filter { it in selectedRegenVoiceIds }
@@ -1296,6 +1408,8 @@ private fun NowPlayingSheet(
                         when (action) {
                             RegenerateConfirmTarget.COVERS -> onRegenerateCovers(chosenCoverEngine)
                             RegenerateConfirmTarget.VOICE -> onRegenerateVoice(chosenIds, chosenVoiceEngine)
+                            RegenerateConfirmTarget.VOCALIZE ->
+                                onVocalizeStoryText(apiKeyDraft, alsoRegenVoiceAfterVocalize, chosenVoiceEngine)
                         }
                     }
                 )
@@ -1337,6 +1451,9 @@ private fun AddStorySheet(
     voices: List<VoiceProfile>,
     selectedVoiceEngine: VoiceEngine,
     selectedCoverEngine: CoverEngine,
+    geminiApiKey: String,
+    isVocalizing: Boolean,
+    onVocalizeDraft: (String, String, (String) -> Unit) -> Unit,
     onDismiss: () -> Unit,
     onSave: (String, String, StoryLanguage, List<String>, VoiceEngine, CoverEngine) -> Unit
 ) {
@@ -1378,6 +1495,28 @@ private fun AddStorySheet(
             maxLines = 8,
             modifier = Modifier.fillMaxWidth()
         )
+        if (storyLang == StoryLanguage.FA) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                QuietPillButton(
+                    text = if (isVocalizing) {
+                        if (isFa) "در حال اعراب‌گذاری..." else "Vocalizing..."
+                    } else {
+                        if (isFa) "اعراب‌گذاری هوشمند با گوگل (افزودن َ ِ ُ)" else "AI Vocalize Persian (Google Diacritics)"
+                    },
+                    onClick = {
+                        if (text.isNotBlank() && !isVocalizing) {
+                            onVocalizeDraft(text, geminiApiKey) { vocalized ->
+                                text = vocalized
+                            }
+                        }
+                    }
+                )
+            }
+        }
         Spacer(modifier = Modifier.height(12.dp))
 
         Row(

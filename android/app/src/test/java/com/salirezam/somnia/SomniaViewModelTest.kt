@@ -7,6 +7,7 @@ import com.salirezam.somnia.model.VoiceEngine
 import com.salirezam.somnia.model.VoiceMood
 import com.salirezam.somnia.model.formatSeconds
 import com.salirezam.somnia.model.toLocalizedDigits
+import com.salirezam.somnia.network.PersianVocalizer
 import com.salirezam.somnia.ui.SomniaViewModel
 import com.salirezam.somnia.ui.theme.ThemeMode
 import org.junit.Assert.assertEquals
@@ -183,5 +184,24 @@ class SomniaViewModelTest {
 
         vm.consumeUserSeek()
         assertNull(vm.state.value.userSeekTargetSeconds)
+    }
+
+    @Test
+    fun persianVocalizerAddsDiacriticsAndEzafeToStoryText() {
+        val raw = "خرگوش کوچولو در جنگل سبز زندگی می‌کرد و به ستاره نقره‌ای نگاه می‌کرد."
+        assertFalse(PersianVocalizer.hasDiacritics(raw))
+
+        val vocalized = PersianVocalizer.vocalizeWithGooglePhoneticsAndLexicon(raw)
+        assertTrue(PersianVocalizer.hasDiacritics(vocalized))
+        // Verify Ezafe kasra on خرگوشِ کوچولو and جنگلِ سبز
+        assertTrue(vocalized.contains("خَرگوشِ"))
+        assertTrue(vocalized.contains("جَنگَلِ"))
+        assertTrue(vocalized.contains("مِی‌کَرد"))
+
+        // Built-in Persian stories are pre-vocalized with diacritics
+        val vm = SomniaViewModel()
+        val faStories = vm.state.value.stories.filter { it.language == StoryLanguage.FA }
+        assertTrue(faStories.isNotEmpty())
+        assertTrue(faStories.all { PersianVocalizer.hasDiacritics(it.text) })
     }
 }

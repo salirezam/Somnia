@@ -495,20 +495,32 @@ class SomniaCloudGenerator(
         refText: String,
         destAudioFile: File,
         isFemaleVoice: Boolean = false,
-        engine: VoiceEngine = VoiceEngine.OMNIVOICE
+        engine: VoiceEngine = VoiceEngine.OMNIVOICE,
+        geminiApiKey: String = ""
     ): Boolean = withContext(Dispatchers.IO) {
+        val vocalizedStoryText = if (language == StoryLanguage.FA && !PersianVocalizer.hasDiacritics(storyText)) {
+            PersianVocalizer.vocalizePersianText(storyText, geminiApiKey)
+        } else {
+            storyText
+        }
+        val vocalizedRefText = if (language == StoryLanguage.FA && !PersianVocalizer.hasDiacritics(refText)) {
+            PersianVocalizer.vocalizeWithGooglePhoneticsAndLexicon(refText)
+        } else {
+            refText
+        }
+
         when (engine) {
             VoiceEngine.OMNIVOICE -> tryOmniVoiceCloud(
-                storyText = storyText,
+                storyText = vocalizedStoryText,
                 language = language,
                 voiceSampleFile = voiceSampleFile,
-                refText = refText,
+                refText = vocalizedRefText,
                 destAudioFile = destAudioFile,
                 isFemaleVoice = isFemaleVoice
             )
 
             VoiceEngine.GOOGLE_TTS -> tryGoogleTranslateTts(
-                storyText = storyText,
+                storyText = vocalizedStoryText,
                 language = language,
                 destAudioFile = destAudioFile
             )
@@ -566,7 +578,8 @@ class SomniaCloudGenerator(
         destAudioFile: File
     ): Boolean {
         return try {
-            val langCode = if (language == StoryLanguage.FA) "fa" else "en"
+            // Google Translate TTS uses tl=ar for vocalized Perso-Arabic script (tl=fa returns HTTP 400)
+            val langCode = if (language == StoryLanguage.FA) "ar" else "en"
             val sentences = storyText
                 .split(Regex("(?<=[.!?؟…\\n])\\s+"))
                 .flatMap { s -> s.chunked(150) }
@@ -588,19 +601,6 @@ class SomniaCloudGenerator(
                 }
                 if (conn.responseCode in 200..299) {
                     conn.inputStream.use { input -> input.copyTo(combined) }
-                } else if (language == StoryLanguage.FA) {
-                    // Fallback to Arabic script phonetic reader if fa is unavailable on regional edge
-                    val urlAr = URL("https://translate.google.com/translate_tts?ie=UTF-8&q=$encoded&tl=ar&client=tw-ob")
-                    val connAr = (urlAr.openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 15_000
-                        readTimeout = 20_000
-                        requestMethod = "GET"
-                        setRequestProperty("User-Agent", "Mozilla/5.0")
-                        setRequestProperty("Referer", "https://translate.google.com/")
-                    }
-                    if (connAr.responseCode in 200..299) {
-                        connAr.inputStream.use { input -> input.copyTo(combined) }
-                    }
                 }
             }
 

@@ -15,6 +15,7 @@ import com.salirezam.somnia.model.VoiceEngine
 import com.salirezam.somnia.model.VoiceMood
 import com.salirezam.somnia.model.VoiceProfile
 import com.salirezam.somnia.model.buildStoryScenes
+import com.salirezam.somnia.network.PersianVocalizer
 import com.salirezam.somnia.ui.SomniaUiState
 import com.salirezam.somnia.ui.builtInStoryDefaultText
 import com.salirezam.somnia.ui.theme.ThemeMode
@@ -80,6 +81,7 @@ class SomniaStorage(private val context: Context) {
             val playlists = parsePlaylists(root.optJSONArray("playlists"))
             val voiceEngine = VoiceEngine.fromKey(root.optString("selectedVoiceEngine", VoiceEngine.OMNIVOICE.key))
             val coverEngine = CoverEngine.fromKey(root.optString("selectedCoverEngine", CoverEngine.SOMNIA_CARTOON.key))
+            val geminiKey = root.optString("geminiApiKey", "")
 
             val defaultState = SomniaUiState()
             defaultState.copy(
@@ -91,7 +93,8 @@ class SomniaStorage(private val context: Context) {
                 activeStoryId = root.optString("activeStoryId", defaultState.activeStoryId),
                 activeVoiceId = root.optString("activeVoiceId", defaultState.activeVoiceId),
                 selectedVoiceEngine = voiceEngine,
-                selectedCoverEngine = coverEngine
+                selectedCoverEngine = coverEngine,
+                geminiApiKey = geminiKey
             )
         } catch (_: Exception) {
             null
@@ -107,6 +110,7 @@ class SomniaStorage(private val context: Context) {
                 put("activeVoiceId", state.activeVoiceId)
                 put("selectedVoiceEngine", state.selectedVoiceEngine.key)
                 put("selectedCoverEngine", state.selectedCoverEngine.key)
+                put("geminiApiKey", state.geminiApiKey)
                 put("voices", encodeVoices(state.voices))
                 put("stories", encodeStories(state.stories))
                 put("playlists", encodePlaylists(state.playlists))
@@ -227,10 +231,19 @@ class SomniaStorage(private val context: Context) {
             val title = obj.getString("title")
             val rawText = obj.getString("text")
             val upgradedBuiltIn = builtInStoryDefaultText(storyId)
-            val wasUpgraded = upgradedBuiltIn != null && rawText.length < 350
+            val needsVocalUpgrade = lang == StoryLanguage.FA && !PersianVocalizer.hasDiacritics(rawText)
+            val wasUpgraded = upgradedBuiltIn != null && (rawText.length < 350 || needsVocalUpgrade)
             val text = if (wasUpgraded && upgradedBuiltIn != null) upgradedBuiltIn else rawText
 
             val scenesArr = obj.optJSONArray("scenes")
+            val existingImagePaths = mutableMapOf<Int, String>()
+            if (scenesArr != null) {
+                for (sIdx in 0 until scenesArr.length()) {
+                    val sObj = scenesArr.optJSONObject(sIdx) ?: continue
+                    val p = sObj.optString("localImagePath", "")
+                    if (p.isNotEmpty()) existingImagePaths[sObj.optInt("index", sIdx)] = p
+                }
+            }
             val parsedScenes = if (!wasUpgraded && scenesArr != null && scenesArr.length() >= 4) {
                 (0 until scenesArr.length()).mapNotNull { sIdx ->
                     val sObj = scenesArr.optJSONObject(sIdx) ?: return@mapNotNull null
@@ -245,7 +258,10 @@ class SomniaStorage(private val context: Context) {
                     )
                 }
             } else {
-                buildStoryScenes(title, text, motif)
+                buildStoryScenes(title, text, motif).map { sc ->
+                    val savedImg = existingImagePaths[sc.index]
+                    if (savedImg != null) sc.copy(localImagePath = savedImg) else sc
+                }
             }
 
             Story(
