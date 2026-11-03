@@ -33,7 +33,13 @@ fun StoryIllustrationArtwork(
     localImagePath: String? = null,
     modifier: Modifier = Modifier
 ) {
-    val bitmap = remember(localImagePath) {
+    val fileStamp = if (localImagePath != null) {
+        val f = File(localImagePath)
+        if (f.exists()) f.lastModified() xor f.length() else 0L
+    } else {
+        0L
+    }
+    val bitmap = remember(localImagePath, fileStamp) {
         if (localImagePath != null && File(localImagePath).exists()) {
             BitmapFactory.decodeFile(localImagePath)?.asImageBitmap()
         } else {

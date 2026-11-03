@@ -103,7 +103,7 @@ class SomniaViewModel : ViewModel() {
                         storyId = story.id,
                         forceRegenerate = needsSceneRebuild,
                         variationSeed = 0,
-                        engine = _state.value.selectedCoverEngine
+                        engine = CoverEngine.SOMNIA_CARTOON
                     )
                 }
             }
@@ -759,38 +759,38 @@ class SomniaViewModel : ViewModel() {
             }
         }
         val stamp = if (forceRegenerate) "_v$variationSeed" else ""
-        var successCount = 0
+        val allExist = !forceRegenerate && scenesToProcess.all { sc ->
+            val p = sc.localImagePath
+            p != null && File(p).exists() && File(p).length() > 512L
+        }
+        if (allExist) return scenesToProcess.size
 
-        for (scene in scenesToProcess) {
-            val currentPath = scene.localImagePath
-            if (!forceRegenerate && currentPath != null && File(currentPath).exists()) {
-                successCount += 1
-                continue
-            }
-
-            val coverFile = File(somniaStorage.coversDir, "cover_${story.id}_s${scene.index}$stamp.jpg")
-            val ok = cloudGenerator.generateCoverImage(
-                prompt = scene.prompt,
-                destFile = coverFile,
-                variationSeed = variationSeed + scene.index * 37,
-                motif = scene.motif,
-                sceneIndex = scene.index,
-                totalScenes = scenesToProcess.size,
-                engine = engine
-            )
-            if (ok) {
-                successCount += 1
-                updateStoryById(storyId) { s ->
-                    val baseScenes = if (s.scenes.size >= 4) s.scenes else scenesToProcess
-                    val updatedScenes = baseScenes.map { sc ->
-                        if (sc.index == scene.index) sc.copy(localImagePath = coverFile.absolutePath) else sc
+        val destFiles = scenesToProcess.map { scene ->
+            File(somniaStorage.coversDir, "cover_${story.id}_s${scene.index}$stamp.jpg")
+        }
+        val successCount = cloudGenerator.generateAllSceneCovers(
+            scenes = scenesToProcess,
+            destFiles = destFiles,
+            baseMotif = story.illustration.motif,
+            variationSeed = variationSeed,
+            engine = engine
+        )
+        if (successCount > 0) {
+            updateStoryById(storyId) { s ->
+                val baseScenes = if (s.scenes.size >= 4) s.scenes else scenesToProcess
+                val updatedScenes = baseScenes.mapIndexed { idx, sc ->
+                    val destFile = destFiles.getOrNull(idx)
+                    if (destFile != null && destFile.exists() && destFile.length() > 512L) {
+                        sc.copy(localImagePath = destFile.absolutePath)
+                    } else {
+                        sc
                     }
-                    val firstCover = updatedScenes.firstOrNull()?.localImagePath ?: s.illustration.localImagePath
-                    s.copy(
-                        illustration = s.illustration.copy(localImagePath = firstCover),
-                        scenes = updatedScenes
-                    )
                 }
+                val firstCover = updatedScenes.firstOrNull()?.localImagePath ?: s.illustration.localImagePath
+                s.copy(
+                    illustration = s.illustration.copy(localImagePath = firstCover),
+                    scenes = updatedScenes
+                )
             }
         }
         return successCount

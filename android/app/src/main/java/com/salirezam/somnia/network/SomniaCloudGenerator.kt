@@ -1,6 +1,7 @@
 package com.salirezam.somnia.network
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -15,6 +16,7 @@ import android.media.MediaFormat
 import com.salirezam.somnia.model.CoverEngine
 import com.salirezam.somnia.model.IllustrationMotif
 import com.salirezam.somnia.model.StoryLanguage
+import com.salirezam.somnia.model.StoryScene
 import com.salirezam.somnia.model.VoiceEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -38,6 +40,40 @@ import kotlin.math.sin
 class SomniaCloudGenerator(
     private val baseUrl: String = DEFAULT_OMNIVOICE_SPACE_URL
 ) {
+    suspend fun generateAllSceneCovers(
+        scenes: List<StoryScene>,
+        destFiles: List<File>,
+        baseMotif: IllustrationMotif,
+        variationSeed: Int = 0,
+        engine: CoverEngine = CoverEngine.SOMNIA_CARTOON
+    ): Int = withContext(Dispatchers.IO) {
+        if (scenes.isEmpty() || destFiles.size < scenes.size) return@withContext 0
+        when (engine) {
+            CoverEngine.SOMNIA_CARTOON -> {
+                var count = 0
+                scenes.forEachIndexed { idx, scene ->
+                    val ok = renderStorybookCartoonBitmap(
+                        prompt = scene.prompt,
+                        motif = scene.motif,
+                        sceneIndex = idx,
+                        totalScenes = scenes.size,
+                        variationSeed = variationSeed + idx * 37,
+                        destFile = destFiles[idx]
+                    )
+                    if (ok) count += 1
+                }
+                count
+            }
+            CoverEngine.POLLINATIONS_AI -> {
+                tryPollinationsFourPanelGrid(
+                    baseMotif = baseMotif,
+                    destFiles = destFiles.take(scenes.size),
+                    variationSeed = variationSeed
+                )
+            }
+        }
+    }
+
     suspend fun generateCoverImage(
         prompt: String,
         destFile: File,
@@ -60,8 +96,7 @@ class SomniaCloudGenerator(
                 CoverEngine.POLLINATIONS_AI -> tryPollinationsCover(
                     prompt = prompt,
                     destFile = destFile,
-                    variationSeed = variationSeed + sceneIndex * 101,
-                    sceneIndex = sceneIndex
+                    variationSeed = variationSeed + sceneIndex * 101
                 )
             }
         } catch (_: Exception) {
@@ -69,41 +104,101 @@ class SomniaCloudGenerator(
         }
     }
 
+    private fun tryPollinationsFourPanelGrid(
+        baseMotif: IllustrationMotif,
+        destFiles: List<File>,
+        variationSeed: Int
+    ): Int {
+        return try {
+            val characterDesc = when (baseMotif) {
+                IllustrationMotif.SILVER_BUNNY -> "cute little white bunny with long soft ears"
+                IllustrationMotif.MOON_BEAR -> "cute little brown bear cub wearing a warm knitted scarf"
+                IllustrationMotif.STARLIGHT_OWL -> "wise gentle silver-feathered owl with a tiny golden lantern"
+                IllustrationMotif.SLEEPING_FOX -> "cute little russet woodland fox with a fluffy white-tipped tail"
+            }
+            val gridPrompt =
+                "2x2 four-panel grid of cozy 2D children bedtime storybook cartoon illustrations featuring a $characterDesc " +
+                    "in 4 distinct sequential scenes: " +
+                    "top-left panel sitting by a silver brook at warm sunset dusk, " +
+                    "top-right panel floating on a fluffy cloud under starry night constellations, " +
+                    "bottom-left panel surrounded by glowing golden fireflies in an enchanted forest, " +
+                    "bottom-right panel curled up fast asleep in a cozy mossy nest under a golden crescent moon, " +
+                    "soft watercolor and colored pencil texture, no text, no letters"
+
+            val encoded = URLEncoder.encode(gridPrompt, "UTF-8")
+            val seed = ((gridPrompt.hashCode() and 0x7fffffff) + variationSeed).coerceAtLeast(1)
+            val url = URL("https://image.pollinations.ai/prompt/$encoded?width=1024&height=1024&nologo=true&seed=$seed")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 25_000
+                readTimeout = 45_000
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "Mozilla/5.0")
+            }
+            if (conn.responseCode !in 200..299) return 0
+            val bytes = conn.inputStream.use { it.readBytes() }
+            if (bytes.size <= 2048) return 0
+
+            val fullBmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return 0
+            val halfW = (fullBmp.width / 2).coerceAtLeast(1)
+            val halfH = (fullBmp.height / 2).coerceAtLeast(1)
+            val insetX = (halfW * 0.015f).toInt()
+            val insetY = (halfH * 0.015f).toInt()
+            val cropW = (halfW - insetX * 2).coerceAtLeast(1)
+            val cropH = (halfH - insetY * 2).coerceAtLeast(1)
+
+            val coords = listOf(
+                Pair(insetX, insetY),
+                Pair(halfW + insetX, insetY),
+                Pair(insetX, halfH + insetY),
+                Pair(halfW + insetX, halfH + insetY)
+            )
+
+            var written = 0
+            destFiles.forEachIndexed { idx, file ->
+                val (qx, qy) = coords[idx % coords.size]
+                val panelBmp = Bitmap.createBitmap(fullBmp, qx, qy, cropW, cropH)
+                FileOutputStream(file).use { out ->
+                    panelBmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                    out.flush()
+                }
+                panelBmp.recycle()
+                if (file.exists() && file.length() > 512) {
+                    written += 1
+                }
+            }
+            fullBmp.recycle()
+            written
+        } catch (_: Exception) {
+            0
+        }
+    }
+
     private fun tryPollinationsCover(
         prompt: String,
         destFile: File,
-        variationSeed: Int,
-        sceneIndex: Int
+        variationSeed: Int
     ): Boolean {
-        if (sceneIndex > 0) {
-            try {
-                Thread.sleep(900L)
-            } catch (_: InterruptedException) {
+        return try {
+            val encoded = URLEncoder.encode(prompt, "UTF-8")
+            val seed = ((prompt.hashCode() and 0x7fffffff) + variationSeed).coerceAtLeast(1)
+            val url = URL("https://image.pollinations.ai/prompt/$encoded?width=768&height=768&nologo=true&seed=$seed")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 20_000
+                readTimeout = 35_000
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "Mozilla/5.0")
             }
-        }
-        for (attempt in 0..1) {
-            try {
-                val encoded = URLEncoder.encode(prompt, "UTF-8")
-                val seed = ((prompt.hashCode() and 0x7fffffff) + variationSeed + attempt * 17).coerceAtLeast(1)
-                val forwardedIp = "${12 + Random().nextInt(200)}.${1 + Random().nextInt(250)}.${1 + Random().nextInt(250)}.${1 + Random().nextInt(250)}"
-                val url = URL("https://image.pollinations.ai/prompt/$encoded?width=768&height=768&nologo=true&seed=$seed")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 20_000
-                    readTimeout = 35_000
-                    requestMethod = "GET"
-                    setRequestProperty("User-Agent", "Mozilla/5.0")
-                    setRequestProperty("X-Forwarded-For", forwardedIp)
+            if (conn.responseCode in 200..299) {
+                conn.inputStream.use { input ->
+                    destFile.outputStream().use { output -> input.copyTo(output) }
                 }
-                if (conn.responseCode in 200..299) {
-                    conn.inputStream.use { input ->
-                        destFile.outputStream().use { output -> input.copyTo(output) }
-                    }
-                    if (destFile.exists() && destFile.length() > 1024) return true
-                }
-            } catch (_: Exception) {
+                destFile.exists() && destFile.length() > 1024
+            } else {
+                false
             }
+        } catch (_: Exception) {
+            false
         }
-        return false
     }
 
     private fun renderStorybookCartoonBitmap(
