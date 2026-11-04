@@ -813,8 +813,35 @@ class SomniaViewModel : ViewModel() {
     }
 
     fun setRaaviServerUrl(url: String) {
-        val clean = url.trim().removeSuffix("/")
-        updateAndPersist { it.copy(raaviServerUrl = clean.ifEmpty { "https://raavi-alireza.duckdns.org" }) }
+        val clean = SomniaCloudGenerator.normalizeRaaviUrl(url)
+        updateAndPersist { it.copy(raaviServerUrl = clean) }
+    }
+
+    fun testRaaviServer(url: String, onResult: (Boolean, String) -> Unit) {
+        viewModelScope.launch {
+            val res = cloudGenerator.testRaaviServer(url)
+            res.fold(
+                onSuccess = { count ->
+                    val isFa = _state.value.uiLanguage == StoryLanguage.FA
+                    val msg = if (isFa) {
+                        "اتصال با سرور راوی برقرار شد ($count گوینده در سرور)"
+                    } else {
+                        "Connected to Raavi server ($count voices available)"
+                    }
+                    onResult(true, msg)
+                },
+                onFailure = { err ->
+                    val isFa = _state.value.uiLanguage == StoryLanguage.FA
+                    val detail = err.localizedMessage ?: err.javaClass.simpleName
+                    val msg = if (isFa) {
+                        "عدم برقراری ارتباط: $detail"
+                    } else {
+                        "Connection failed: $detail"
+                    }
+                    onResult(false, msg)
+                }
+            )
+        }
     }
 
     fun vocalizeStoryText(

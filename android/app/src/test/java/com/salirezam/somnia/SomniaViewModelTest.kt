@@ -328,6 +328,16 @@ class SomniaViewModelTest {
         vm.setRaaviServerUrl("https://custom-raavi.duckdns.org")
         assertEquals("https://custom-raavi.duckdns.org", vm.state.value.raaviServerUrl)
 
+        // Handles trailing slash and missing scheme
+        vm.setRaaviServerUrl("https://raavi-alireza.duckdns.org/")
+        assertEquals("https://raavi-alireza.duckdns.org", vm.state.value.raaviServerUrl)
+
+        vm.setRaaviServerUrl("my-private-server.duckdns.org")
+        assertEquals("https://my-private-server.duckdns.org", vm.state.value.raaviServerUrl)
+
+        vm.setRaaviServerUrl("")
+        assertEquals("https://raavi-alireza.duckdns.org", vm.state.value.raaviServerUrl)
+
         // Text splitting logic for long stories
         val generator = com.salirezam.somnia.network.SomniaCloudGenerator()
         val shortText = "یکی بود یکی نبود. زیر گنبد کبود."

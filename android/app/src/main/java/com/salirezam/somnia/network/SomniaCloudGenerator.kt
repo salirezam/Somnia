@@ -26,6 +26,7 @@ import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
@@ -1172,7 +1173,7 @@ class SomniaCloudGenerator(
         var tempWav: File? = null
         val tempChunkFiles = mutableListOf<File>()
         return try {
-            val baseUrl = serverUrl.trim().removeSuffix("/")
+            val baseUrl = normalizeRaaviUrl(serverUrl)
             if (baseUrl.isBlank()) return false
 
             // 1. Determine voice: upload sample if present, or fallback to builtin voice
@@ -1362,8 +1363,41 @@ class SomniaCloudGenerator(
         return -1
     }
 
+    suspend fun testRaaviServer(serverUrl: String): Result<Int> = withContext(Dispatchers.IO) {
+        val baseUrl = normalizeRaaviUrl(serverUrl)
+        try {
+            val conn = (URL("$baseUrl/api/voices").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                requestMethod = "GET"
+            }
+            val code = conn.responseCode
+            if (code in 200..299) {
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val root = JSONObject(body)
+                val count = root.optJSONArray("voices")?.length() ?: 0
+                Result.success(count)
+            } else {
+                Result.failure(IOException("HTTP $code"))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     companion object {
         const val DEFAULT_RAAVI_SERVER_URL = "https://raavi-alireza.duckdns.org"
+
+        fun normalizeRaaviUrl(url: String): String {
+            val trimmed = url.trim()
+            if (trimmed.isEmpty()) return DEFAULT_RAAVI_SERVER_URL
+            val withScheme = if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
+                "https://$trimmed"
+            } else {
+                trimmed
+            }
+            return withScheme.removeSuffix("/")
+        }
         const val DEFAULT_OMNIVOICE_SPACE_URL = "https://k2-fsa-omnivoice.hf.space"
         const val POCKET_TTS_FARSI_SPACE_URL = "https://nikravan-pocket-tts-farsi-v2.hf.space"
         const val POCKET_TTS_FARSI_BACKUP_SPACE_URL = "https://hugging-apps-pocket-tts-farsi-demo.hf.space"
