@@ -369,4 +369,27 @@ class SomniaViewModelTest {
         assertFalse(vm.state.value.generatingStoryIds.contains(story.id))
         assertTrue(vm.state.value.lastGenerationMessage?.contains("لغو") == true)
     }
+
+    @Test
+    fun raaviTimeoutCustomizationAndClampingWorkProperly() {
+        val vm = SomniaViewModel()
+        // Default is 300 seconds (5 minutes)
+        assertEquals(300, vm.state.value.raaviTimeoutSeconds)
+        assertEquals(300, com.salirezam.somnia.network.SomniaCloudGenerator.DEFAULT_RAAVI_TIMEOUT_SECONDS)
+
+        // Custom valid timeout
+        vm.setRaaviTimeoutSeconds(180)
+        assertEquals(180, vm.state.value.raaviTimeoutSeconds)
+
+        vm.setRaaviTimeoutSeconds(600)
+        assertEquals(600, vm.state.value.raaviTimeoutSeconds)
+
+        // Coerce lower bound (minimum 10 seconds)
+        vm.setRaaviTimeoutSeconds(3)
+        assertEquals(10, vm.state.value.raaviTimeoutSeconds)
+
+        // Coerce upper bound (maximum 3600 seconds = 1 hour)
+        vm.setRaaviTimeoutSeconds(5000)
+        assertEquals(3600, vm.state.value.raaviTimeoutSeconds)
+    }
 }

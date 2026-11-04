@@ -55,6 +55,7 @@ data class SomniaUiState(
     val selectedCoverEngine: CoverEngine = CoverEngine.SOMNIA_CARTOON,
     val geminiApiKey: String = "",
     val raaviServerUrl: String = "https://raavi-alireza.duckdns.org",
+    val raaviTimeoutSeconds: Int = 300,
     val isVocalizingText: Boolean = false,
     val lastGenerationMessage: String? = null,
     val generatingStoryIds: Set<String> = emptySet(),
@@ -844,6 +845,11 @@ class SomniaViewModel : ViewModel() {
         updateAndPersist { it.copy(raaviServerUrl = clean) }
     }
 
+    fun setRaaviTimeoutSeconds(seconds: Int) {
+        val safeSeconds = seconds.coerceIn(10, 3600)
+        updateAndPersist { it.copy(raaviTimeoutSeconds = safeSeconds) }
+    }
+
     fun testRaaviServer(url: String, onResult: (Boolean, String) -> Unit) {
         viewModelScope.launch {
             val res = cloudGenerator.testRaaviServer(url)
@@ -1067,6 +1073,7 @@ class SomniaViewModel : ViewModel() {
                 geminiApiKey = _state.value.geminiApiKey,
                 geminiVoiceId = voiceProfile?.geminiVoiceId ?: "",
                 raaviServerUrl = _state.value.raaviServerUrl,
+                raaviTimeoutSeconds = _state.value.raaviTimeoutSeconds,
                 cancellationToken = cancellationToken
             )
             if (cancellationToken?.isCancelled == true) return false

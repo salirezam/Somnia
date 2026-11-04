@@ -536,6 +536,7 @@ class SomniaCloudGenerator(
         geminiApiKey: String = "",
         geminiVoiceId: String = "",
         raaviServerUrl: String = DEFAULT_RAAVI_SERVER_URL,
+        raaviTimeoutSeconds: Int = DEFAULT_RAAVI_TIMEOUT_SECONDS,
         cancellationToken: CancellationToken? = null
     ): Boolean = withContext(Dispatchers.IO) {
         if (cancellationToken?.isCancelled == true) return@withContext false
@@ -557,6 +558,7 @@ class SomniaCloudGenerator(
                 destAudioFile = destAudioFile,
                 isFemaleVoice = isFemaleVoice,
                 serverUrl = raaviServerUrl,
+                timeoutSeconds = raaviTimeoutSeconds,
                 cancelToken = cancellationToken
             )
 
@@ -1208,6 +1210,7 @@ class SomniaCloudGenerator(
         destAudioFile: File,
         isFemaleVoice: Boolean,
         serverUrl: String,
+        timeoutSeconds: Int = DEFAULT_RAAVI_TIMEOUT_SECONDS,
         cancelToken: CancellationToken? = null
     ): Boolean {
         var tempWav: File? = null
@@ -1223,7 +1226,7 @@ class SomniaCloudGenerator(
                 val wavFile = ensureWavFormat(voiceSampleFile).also {
                     if (it != voiceSampleFile) tempWav = it
                 }
-                val uploadedId = uploadVoiceToRaavi(wavFile, baseUrl, cancelToken)
+                val uploadedId = uploadVoiceToRaavi(wavFile, baseUrl, timeoutSeconds, cancelToken)
                 if (cancelToken?.isCancelled == true) return false
                 if (!uploadedId.isNullOrBlank()) {
                     chosenVoice = uploadedId
@@ -1237,7 +1240,7 @@ class SomniaCloudGenerator(
             // 3. Synthesize chunks
             for ((idx, chunk) in chunks.withIndex()) {
                 if (cancelToken?.isCancelled == true) return false
-                val audioId = requestRaaviTts(chunk, chosenVoice, baseUrl, cancelToken) ?: return false
+                val audioId = requestRaaviTts(chunk, chosenVoice, baseUrl, timeoutSeconds, cancelToken) ?: return false
                 if (cancelToken?.isCancelled == true) return false
 
                 val chunkDest = if (chunks.size == 1) {
@@ -1247,7 +1250,7 @@ class SomniaCloudGenerator(
                         tempChunkFiles.add(it)
                     }
                 }
-                val ok = downloadRaaviAudio(audioId, chunkDest, baseUrl, cancelToken)
+                val ok = downloadRaaviAudio(audioId, chunkDest, baseUrl, timeoutSeconds, cancelToken)
                 if (!ok || cancelToken?.isCancelled == true || !chunkDest.exists() || chunkDest.length() <= 512) {
                     return false
                 }
@@ -1272,13 +1275,19 @@ class SomniaCloudGenerator(
         }
     }
 
-    private fun uploadVoiceToRaavi(sampleFile: File, baseUrl: String, cancelToken: CancellationToken? = null): String? {
+    private fun uploadVoiceToRaavi(
+        sampleFile: File,
+        baseUrl: String,
+        timeoutSeconds: Int = DEFAULT_RAAVI_TIMEOUT_SECONDS,
+        cancelToken: CancellationToken? = null
+    ): String? {
         if (cancelToken?.isCancelled == true) return null
         val boundary = "----SomniaBoundary${UUID.randomUUID()}"
         val url = URL("$baseUrl/api/voice/upload")
+        val timeoutMs = (timeoutSeconds * 1000).coerceAtLeast(15_000)
         val conn = (url.openConnection() as HttpURLConnection).apply {
             connectTimeout = 60_000
-            readTimeout = 180_000 // 3 minutes
+            readTimeout = timeoutMs
             doOutput = true
             requestMethod = "POST"
             setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
@@ -1305,12 +1314,19 @@ class SomniaCloudGenerator(
         }
     }
 
-    private fun requestRaaviTts(text: String, voice: String, baseUrl: String, cancelToken: CancellationToken? = null): String? {
+    private fun requestRaaviTts(
+        text: String,
+        voice: String,
+        baseUrl: String,
+        timeoutSeconds: Int = DEFAULT_RAAVI_TIMEOUT_SECONDS,
+        cancelToken: CancellationToken? = null
+    ): String? {
         if (cancelToken?.isCancelled == true) return null
         val url = URL("$baseUrl/api/tts")
+        val timeoutMs = (timeoutSeconds * 1000).coerceAtLeast(15_000)
         val conn = (url.openConnection() as HttpURLConnection).apply {
             connectTimeout = 60_000
-            readTimeout = 300_000 // 5 minutes for heavy CPU inference
+            readTimeout = timeoutMs
             doOutput = true
             requestMethod = "POST"
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -1338,12 +1354,19 @@ class SomniaCloudGenerator(
         }
     }
 
-    private fun downloadRaaviAudio(audioId: String, destFile: File, baseUrl: String, cancelToken: CancellationToken? = null): Boolean {
+    private fun downloadRaaviAudio(
+        audioId: String,
+        destFile: File,
+        baseUrl: String,
+        timeoutSeconds: Int = DEFAULT_RAAVI_TIMEOUT_SECONDS,
+        cancelToken: CancellationToken? = null
+    ): Boolean {
         if (cancelToken?.isCancelled == true) return false
         val url = URL("$baseUrl/api/audio/$audioId")
+        val timeoutMs = (timeoutSeconds * 1000).coerceAtLeast(15_000)
         val conn = (url.openConnection() as HttpURLConnection).apply {
             connectTimeout = 60_000
-            readTimeout = 180_000 // 3 minutes
+            readTimeout = timeoutMs
             requestMethod = "GET"
         }
         cancelToken?.registerConnection(conn)
@@ -1460,6 +1483,7 @@ class SomniaCloudGenerator(
 
     companion object {
         const val DEFAULT_RAAVI_SERVER_URL = "https://raavi-alireza.duckdns.org"
+        const val DEFAULT_RAAVI_TIMEOUT_SECONDS = 300
 
         fun normalizeRaaviUrl(url: String): String {
             val trimmed = url.trim()

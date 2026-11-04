@@ -83,6 +83,7 @@ class SomniaStorage(private val context: Context) {
             val coverEngine = CoverEngine.fromKey(root.optString("selectedCoverEngine", CoverEngine.SOMNIA_CARTOON.key))
             val geminiKey = root.optString("geminiApiKey", "")
             val raaviUrl = root.optString("raaviServerUrl", "https://raavi-alireza.duckdns.org")
+            val raaviTimeout = root.optInt("raaviTimeoutSeconds", 300).coerceIn(10, 3600)
 
             val defaultState = SomniaUiState()
             defaultState.copy(
@@ -96,7 +97,8 @@ class SomniaStorage(private val context: Context) {
                 selectedVoiceEngine = voiceEngine,
                 selectedCoverEngine = coverEngine,
                 geminiApiKey = geminiKey,
-                raaviServerUrl = raaviUrl.ifEmpty { "https://raavi-alireza.duckdns.org" }
+                raaviServerUrl = raaviUrl.ifEmpty { "https://raavi-alireza.duckdns.org" },
+                raaviTimeoutSeconds = raaviTimeout
             )
         } catch (_: Exception) {
             null
@@ -114,6 +116,7 @@ class SomniaStorage(private val context: Context) {
                 put("selectedCoverEngine", state.selectedCoverEngine.key)
                 put("geminiApiKey", state.geminiApiKey)
                 put("raaviServerUrl", state.raaviServerUrl)
+                put("raaviTimeoutSeconds", state.raaviTimeoutSeconds)
                 put("voices", encodeVoices(state.voices))
                 put("stories", encodeStories(state.stories))
                 put("playlists", encodePlaylists(state.playlists))

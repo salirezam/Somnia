@@ -84,6 +84,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -258,6 +260,8 @@ fun SomniaApp(
                         uiLanguage = state.uiLanguage,
                         raaviServerUrl = state.raaviServerUrl,
                         onSaveRaaviServerUrl = viewModel::setRaaviServerUrl,
+                        raaviTimeoutSeconds = state.raaviTimeoutSeconds,
+                        onSaveRaaviTimeoutSeconds = viewModel::setRaaviTimeoutSeconds,
                         onTestRaaviServer = viewModel::testRaaviServer,
                         onToggleSample = { path, onStateChanged ->
                             voiceRecorder?.togglePreview(path, onStateChanged)
@@ -300,6 +304,8 @@ fun SomniaApp(
                     onCycleSleepTimer = viewModel::cycleSleepTimer,
                     raaviServerUrl = state.raaviServerUrl,
                     onSaveRaaviServerUrl = viewModel::setRaaviServerUrl,
+                    raaviTimeoutSeconds = state.raaviTimeoutSeconds,
+                    onSaveRaaviTimeoutSeconds = viewModel::setRaaviTimeoutSeconds,
                     onTestRaaviServer = viewModel::testRaaviServer,
                     onCancelGeneration = viewModel::cancelStoryGeneration,
                     onSelectVoice = viewModel::selectActiveVoice,
@@ -360,6 +366,8 @@ fun SomniaApp(
                     geminiApiKey = state.geminiApiKey,
                     raaviServerUrl = state.raaviServerUrl,
                     onSaveRaaviServerUrl = viewModel::setRaaviServerUrl,
+                    raaviTimeoutSeconds = state.raaviTimeoutSeconds,
+                    onSaveRaaviTimeoutSeconds = viewModel::setRaaviTimeoutSeconds,
                     onTestRaaviServer = viewModel::testRaaviServer,
                     isVocalizing = state.isVocalizingText,
                     onVocalizeDraft = { draftText, apiKey, onDone ->
@@ -400,6 +408,8 @@ fun SomniaApp(
                     voiceRecorder = voiceRecorder,
                     raaviServerUrl = state.raaviServerUrl,
                     onSaveRaaviServerUrl = viewModel::setRaaviServerUrl,
+                    raaviTimeoutSeconds = state.raaviTimeoutSeconds,
+                    onSaveRaaviTimeoutSeconds = viewModel::setRaaviTimeoutSeconds,
                     onTestRaaviServer = viewModel::testRaaviServer,
                     onDismiss = { viewModel.openRecordVoice(false) },
                     onSaveVoice = { id, nameFa, nameEn, path, secs, moods, engine, geminiId, scripts ->
@@ -809,6 +819,8 @@ private fun VoicesScreen(
     uiLanguage: StoryLanguage,
     raaviServerUrl: String,
     onSaveRaaviServerUrl: (String) -> Unit,
+    raaviTimeoutSeconds: Int = 300,
+    onSaveRaaviTimeoutSeconds: (Int) -> Unit = {},
     onTestRaaviServer: (String, (Boolean, String) -> Unit) -> Unit,
     onToggleSample: (String, (Boolean) -> Unit) -> Unit,
     onEditVoice: (VoiceProfile) -> Unit,
@@ -931,6 +943,8 @@ private fun VoicesScreen(
             RaaviServerConfigBox(
                 serverUrl = raaviServerUrl,
                 onServerUrlChange = onSaveRaaviServerUrl,
+                timeoutSeconds = raaviTimeoutSeconds,
+                onTimeoutSecondsChange = onSaveRaaviTimeoutSeconds,
                 onTestConnection = onTestRaaviServer,
                 uiLanguage = uiLanguage
             )
@@ -1054,6 +1068,8 @@ private fun NowPlayingSheet(
     geminiApiKey: String,
     raaviServerUrl: String = SomniaCloudGenerator.DEFAULT_RAAVI_SERVER_URL,
     onSaveRaaviServerUrl: (String) -> Unit = {},
+    raaviTimeoutSeconds: Int = 300,
+    onSaveRaaviTimeoutSeconds: (Int) -> Unit = {},
     onTestRaaviServer: ((String, (Boolean, String) -> Unit) -> Unit)? = null,
     onCancelGeneration: (String) -> Unit = {},
     lastGenerationMessage: String?,
@@ -1868,6 +1884,8 @@ private fun NowPlayingSheet(
                                     raaviUrlDraft = it
                                     onSaveRaaviServerUrl(it)
                                 },
+                                timeoutSeconds = raaviTimeoutSeconds,
+                                onTimeoutSecondsChange = onSaveRaaviTimeoutSeconds,
                                 onTestConnection = onTestRaaviServer,
                                 uiLanguage = uiLanguage
                             )
@@ -2074,6 +2092,8 @@ private fun AddStorySheet(
     geminiApiKey: String,
     raaviServerUrl: String = SomniaCloudGenerator.DEFAULT_RAAVI_SERVER_URL,
     onSaveRaaviServerUrl: (String) -> Unit = {},
+    raaviTimeoutSeconds: Int = 300,
+    onSaveRaaviTimeoutSeconds: (Int) -> Unit = {},
     onTestRaaviServer: ((String, (Boolean, String) -> Unit) -> Unit)? = null,
     isVocalizing: Boolean,
     onVocalizeDraft: (String, String, (String) -> Unit) -> Unit,
@@ -2214,6 +2234,8 @@ private fun AddStorySheet(
                     raaviUrlDraft = it
                     onSaveRaaviServerUrl(it)
                 },
+                timeoutSeconds = raaviTimeoutSeconds,
+                onTimeoutSecondsChange = onSaveRaaviTimeoutSeconds,
                 onTestConnection = onTestRaaviServer,
                 uiLanguage = uiLanguage
             )
@@ -2602,6 +2624,8 @@ private fun RecordVoiceSheet(
     voiceRecorder: VoiceRecorderController?,
     raaviServerUrl: String = SomniaCloudGenerator.DEFAULT_RAAVI_SERVER_URL,
     onSaveRaaviServerUrl: (String) -> Unit = {},
+    raaviTimeoutSeconds: Int = 300,
+    onSaveRaaviTimeoutSeconds: (Int) -> Unit = {},
     onTestRaaviServer: ((String, (Boolean, String) -> Unit) -> Unit)? = null,
     onDismiss: () -> Unit,
     onSaveVoice: (String?, String, String, String?, Int, Map<VoiceMood, String>, VoiceEngine, String, Map<VoiceMood, String>) -> Unit,
@@ -2988,6 +3012,8 @@ private fun RecordVoiceSheet(
                     raaviUrlDraft = it
                     onSaveRaaviServerUrl(it)
                 },
+                timeoutSeconds = raaviTimeoutSeconds,
+                onTimeoutSecondsChange = onSaveRaaviTimeoutSeconds,
                 onTestConnection = onTestRaaviServer,
                 uiLanguage = uiLanguage
             )
@@ -3629,6 +3655,8 @@ private fun GeminiVoiceReplicationGuide(
 private fun RaaviServerConfigBox(
     serverUrl: String,
     onServerUrlChange: (String) -> Unit,
+    timeoutSeconds: Int = 300,
+    onTimeoutSecondsChange: (Int) -> Unit = {},
     uiLanguage: StoryLanguage,
     onTestConnection: ((String, (Boolean, String) -> Unit) -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -3638,6 +3666,7 @@ private fun RaaviServerConfigBox(
     var isExpanded by remember { mutableStateOf(false) }
     var isTesting by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var timeoutDraft by remember(timeoutSeconds) { mutableStateOf(timeoutSeconds.toString()) }
 
     Column(modifier = modifier.fillMaxWidth()) {
         OutlinedTextField(
@@ -3687,7 +3716,98 @@ private fun RaaviServerConfigBox(
             modifier = Modifier.fillMaxWidth()
         )
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Customizable Timeout in Seconds
+        OutlinedTextField(
+            value = timeoutDraft,
+            onValueChange = { input ->
+                val digits = input.filter { it.isDigit() }.take(5)
+                timeoutDraft = digits
+                val parsed = digits.toIntOrNull()
+                if (parsed != null && parsed in 10..3600) {
+                    onTimeoutSecondsChange(parsed)
+                }
+            },
+            label = {
+                Text(
+                    text = if (isFa) "مهلت زمانی سرور (ثانیه)" else "Server Timeout (seconds)",
+                    color = colors.textSecondary
+                )
+            },
+            placeholder = {
+                Text(text = "300", color = colors.textSecondary.copy(alpha = 0.6f))
+            },
+            trailingIcon = {
+                if (timeoutSeconds != 300) {
+                    IconButton(onClick = {
+                        timeoutDraft = "300"
+                        onTimeoutSecondsChange(300)
+                    }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "Reset default timeout",
+                            tint = colors.textSecondary
+                        )
+                    }
+                }
+            },
+            supportingText = {
+                Text(
+                    text = if (isFa) {
+                        "حداکثر زمان انتظار برای ساخت صدا به ثانیه (پیش‌فرض: ۳۰۰ ثانیه / ۵ دقیقه)"
+                    } else {
+                        "Max wait time for speech synthesis in seconds (default: 300s / 5 min)"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
+                )
+            },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Preset chips for common timeouts
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            val presets = listOf(
+                60 to if (isFa) "۶۰ ثانیه" else "60s",
+                180 to if (isFa) "۳ دقیقه" else "180s",
+                300 to if (isFa) "۵ دقیقه" else "300s",
+                600 to if (isFa) "۱۰ دقیقه" else "600s"
+            )
+            presets.forEach { (sec, label) ->
+                val isSelected = timeoutSeconds == sec
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isSelected) colors.accent.copy(alpha = 0.2f) else colors.background.copy(alpha = 0.5f))
+                        .border(
+                            width = if (isSelected) 1.5.dp else 1.dp,
+                            color = if (isSelected) colors.accent else colors.divider,
+                            shape = RoundedCornerShape(8.dp)
+                        )
+                        .clickable {
+                            timeoutDraft = sec.toString()
+                            onTimeoutSecondsChange(sec)
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isSelected) colors.accent else colors.textSecondary
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
 
         if (onTestConnection != null) {
             Row(
