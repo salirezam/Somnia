@@ -15,9 +15,12 @@ import com.salirezam.somnia.model.VoiceMood
 import com.salirezam.somnia.model.VoiceProfile
 import com.salirezam.somnia.model.buildStoryIllustrationPrompt
 import com.salirezam.somnia.model.buildStoryScenes
+import com.salirezam.somnia.network.CancellationToken
 import com.salirezam.somnia.network.PersianVocalizer
 import com.salirezam.somnia.network.SomniaCloudGenerator
 import com.salirezam.somnia.ui.theme.ThemeMode
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -87,6 +90,7 @@ class SomniaViewModel : ViewModel() {
     val state: StateFlow<SomniaUiState> = _state.asStateFlow()
     private var storage: SomniaStorage? = null
     private val cloudGenerator = SomniaCloudGenerator()
+    private val activeGenerationJobs = java.util.concurrent.ConcurrentHashMap<String, Pair<Job, CancellationToken>>()
 
     fun attachStorage(somniaStorage: SomniaStorage) {
         if (storage != null) return
@@ -632,16 +636,20 @@ class SomniaViewModel : ViewModel() {
             var successCount = 0
             for (storyId in storyIds) {
                 _state.update { it.copy(generatingStoryIds = it.generatingStoryIds + storyId) }
+                val cancelToken = CancellationToken()
+                activeGenerationJobs[storyId] = Pair(coroutineContext.job, cancelToken)
                 try {
                     val ok = generateStoryVoicesInternal(
                         somniaStorage = somniaStorage,
                         storyId = storyId,
                         forceRegenerate = true,
                         targetVoiceIds = listOf(voiceId),
-                        engine = engine
+                        engine = engine,
+                        cancellationToken = cancelToken
                     )
                     if (ok) successCount += 1
                 } finally {
+                    activeGenerationJobs.remove(storyId)
                     _state.update { it.copy(generatingStoryIds = it.generatingStoryIds - storyId) }
                 }
             }
@@ -782,15 +790,18 @@ class SomniaViewModel : ViewModel() {
             )
         }
 
-        viewModelScope.launch {
+        val cancelToken = CancellationToken()
+        val job = viewModelScope.launch {
             try {
                 val ok = generateStoryVoicesInternal(
                     somniaStorage = somniaStorage,
                     storyId = storyId,
                     forceRegenerate = true,
                     targetVoiceIds = targetVoiceIds,
-                    engine = engine
+                    engine = engine,
+                    cancellationToken = cancelToken
                 )
+                if (cancelToken.isCancelled) return@launch
                 val isFa = _state.value.uiLanguage == StoryLanguage.FA
                 val engineName = engine.displayName(_state.value.uiLanguage)
                 val msg = if (ok) {
@@ -802,8 +813,24 @@ class SomniaViewModel : ViewModel() {
                 }
                 _state.update { it.copy(lastGenerationMessage = msg) }
             } finally {
+                activeGenerationJobs.remove(storyId)
                 _state.update { it.copy(generatingStoryIds = it.generatingStoryIds - storyId) }
             }
+        }
+        activeGenerationJobs[storyId] = Pair(job, cancelToken)
+    }
+
+    fun cancelStoryGeneration(storyId: String) {
+        val pair = activeGenerationJobs.remove(storyId)
+        pair?.second?.cancel()
+        pair?.first?.cancel()
+        val isFa = _state.value.uiLanguage == StoryLanguage.FA
+        val msg = if (isFa) "عملیات ساخت صدا لغو شد." else "Story voice generation cancelled."
+        _state.update {
+            it.copy(
+                generatingStoryIds = it.generatingStoryIds - storyId,
+                lastGenerationMessage = msg
+            )
         }
     }
 
@@ -864,9 +891,11 @@ class SomniaViewModel : ViewModel() {
             )
         }
 
-        viewModelScope.launch {
+        val cancelToken = CancellationToken()
+        val job = viewModelScope.launch {
             try {
                 val vocalized = PersianVocalizer.vocalizePersianText(story.text, geminiApiKey.trim())
+                if (cancelToken.isCancelled) return@launch
                 updateStoryById(storyId) { s ->
                     val existingCoverPaths = s.scenes.associate { sc -> sc.index to sc.localImagePath }
                     val updatedScenes = buildStoryScenes(s.title, vocalized, s.illustration.motif).map { sc ->
@@ -885,8 +914,10 @@ class SomniaViewModel : ViewModel() {
                         storyId = storyId,
                         forceRegenerate = true,
                         targetVoiceIds = listOf(_state.value.activeVoiceId),
-                        engine = voiceEngine
+                        engine = voiceEngine,
+                        cancellationToken = cancelToken
                     )
+                    if (cancelToken.isCancelled) return@launch
                     val engineName = voiceEngine.displayName(_state.value.uiLanguage)
                     val msg = if (ok) {
                         if (isFa) "متن قصه با سرویس هوش مصنوعی گوگل اعراب‌گذاری شد و صدای قصه با «$engineName» بازسازی شد."
@@ -905,6 +936,7 @@ class SomniaViewModel : ViewModel() {
                     _state.update { it.copy(lastGenerationMessage = msg) }
                 }
             } finally {
+                activeGenerationJobs.remove(storyId)
                 _state.update {
                     it.copy(
                         isVocalizingText = false,
@@ -913,6 +945,7 @@ class SomniaViewModel : ViewModel() {
                 }
             }
         }
+        activeGenerationJobs[storyId] = Pair(job, cancelToken)
     }
 
     fun vocalizeDraftText(
@@ -946,7 +979,8 @@ class SomniaViewModel : ViewModel() {
         if (storyId in _state.value.generatingStoryIds) return
         _state.update { it.copy(generatingStoryIds = it.generatingStoryIds + storyId) }
 
-        viewModelScope.launch {
+        val cancelToken = CancellationToken()
+        val job = viewModelScope.launch {
             try {
                 val curStory = _state.value.stories.find { it.id == storyId }
                 if (curStory != null && curStory.language == StoryLanguage.FA && !PersianVocalizer.hasDiacritics(curStory.text)) {
@@ -959,6 +993,7 @@ class SomniaViewModel : ViewModel() {
                         s.copy(text = vocalized, scenes = updatedScenes)
                     }
                 }
+                if (cancelToken.isCancelled) return@launch
                 generateSceneCoversInternal(
                     somniaStorage = somniaStorage,
                     storyId = storyId,
@@ -966,16 +1001,20 @@ class SomniaViewModel : ViewModel() {
                     variationSeed = 0,
                     engine = coverEngine
                 )
+                if (cancelToken.isCancelled) return@launch
                 generateStoryVoicesInternal(
                     somniaStorage = somniaStorage,
                     storyId = storyId,
                     forceRegenerate = false,
-                    engine = voiceEngine
+                    engine = voiceEngine,
+                    cancellationToken = cancelToken
                 )
             } finally {
+                activeGenerationJobs.remove(storyId)
                 _state.update { it.copy(generatingStoryIds = it.generatingStoryIds - storyId) }
             }
         }
+        activeGenerationJobs[storyId] = Pair(job, cancelToken)
     }
 
     private suspend fun generateStoryVoicesInternal(
@@ -983,8 +1022,10 @@ class SomniaViewModel : ViewModel() {
         storyId: String,
         forceRegenerate: Boolean,
         targetVoiceIds: List<String> = emptyList(),
-        engine: VoiceEngine = _state.value.selectedVoiceEngine
+        engine: VoiceEngine = _state.value.selectedVoiceEngine,
+        cancellationToken: CancellationToken? = null
     ): Boolean {
+        if (cancellationToken?.isCancelled == true) return false
         val latestStory = _state.value.stories.find { it.id == storyId } ?: return false
         val voicesMap = _state.value.voices.associateBy { it.id }
         val refText = if (latestStory.language == StoryLanguage.FA) {
@@ -997,6 +1038,7 @@ class SomniaViewModel : ViewModel() {
         var anySuccess = false
 
         for (voiceId in voiceIdsToSynthesize) {
+            if (cancellationToken?.isCancelled == true) return false
             val existingPath = latestStory.audioPathsByVoice[voiceId]
             if (!forceRegenerate && existingPath != null && File(existingPath).exists()) {
                 anySuccess = true
@@ -1024,8 +1066,10 @@ class SomniaViewModel : ViewModel() {
                 engine = engine,
                 geminiApiKey = _state.value.geminiApiKey,
                 geminiVoiceId = voiceProfile?.geminiVoiceId ?: "",
-                raaviServerUrl = _state.value.raaviServerUrl
+                raaviServerUrl = _state.value.raaviServerUrl,
+                cancellationToken = cancellationToken
             )
+            if (cancellationToken?.isCancelled == true) return false
             if (audioOk) {
                 anySuccess = true
                 if (forceRegenerate && existingPath != null && existingPath != destAudio.absolutePath) {

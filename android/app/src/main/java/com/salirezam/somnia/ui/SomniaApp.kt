@@ -168,6 +168,44 @@ fun SomniaApp(
                     onCycleTheme = viewModel::cycleThemeMode
                 )
 
+                if (state.generatingStoryIds.isNotEmpty()) {
+                    val activeGenId = state.generatingStoryIds.first()
+                    val genStory = state.stories.find { it.id == activeGenId }
+                    val genTitle = genStory?.title ?: ""
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(1.dp, colors.accent.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                            .background(colors.surface)
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (state.uiLanguage == StoryLanguage.FA) {
+                                "در حال ساخت صدا برای «$genTitle»..."
+                            } else {
+                                "Generating voice for \"$genTitle\"..."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.accent,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        TextButton(
+                            onClick = { viewModel.cancelStoryGeneration(activeGenId) }
+                        ) {
+                            Text(
+                                text = if (state.uiLanguage == StoryLanguage.FA) "✕ لغو" else "✕ Cancel",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+
                 val genMsg = state.lastGenerationMessage
                 if (genMsg != null) {
                     Box(
@@ -198,6 +236,7 @@ fun SomniaApp(
                         onStoryClick = { story -> viewModel.playStory(story) },
                         onEditStory = viewModel::openEditStory,
                         onDeleteStory = viewModel::deleteStory,
+                        onCancelGeneration = viewModel::cancelStoryGeneration,
                         onAddStoryClick = { viewModel.openAddStory(true) }
                     )
 
@@ -262,6 +301,7 @@ fun SomniaApp(
                     raaviServerUrl = state.raaviServerUrl,
                     onSaveRaaviServerUrl = viewModel::setRaaviServerUrl,
                     onTestRaaviServer = viewModel::testRaaviServer,
+                    onCancelGeneration = viewModel::cancelStoryGeneration,
                     onSelectVoice = viewModel::selectActiveVoice,
                     onRegenerateVoice = { voiceIds, engine, apiKey, raaviUrl ->
                         if (apiKey.isNotBlank()) viewModel.setGeminiApiKey(apiKey)
@@ -462,6 +502,7 @@ private fun StoriesScreen(
     onStoryClick: (Story) -> Unit,
     onEditStory: (Story) -> Unit,
     onDeleteStory: (String) -> Unit,
+    onCancelGeneration: (String) -> Unit = {},
     onAddStoryClick: () -> Unit
 ) {
     val colors = LocalSomniaColors.current
@@ -542,15 +583,22 @@ private fun StoriesScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        QuietPillButton(
-                            text = if (isFa) "ویرایش" else "Edit",
-                            onClick = { onEditStory(story) }
-                        )
-                        if (stories.size > 1) {
+                        if (isGenerating) {
                             QuietPillButton(
-                                text = if (isFa) "حذف" else "Delete",
-                                onClick = { storyPendingDeletion = story }
+                                text = if (isFa) "✕ لغو" else "✕ Cancel",
+                                onClick = { onCancelGeneration(story.id) }
                             )
+                        } else {
+                            QuietPillButton(
+                                text = if (isFa) "ویرایش" else "Edit",
+                                onClick = { onEditStory(story) }
+                            )
+                            if (stories.size > 1) {
+                                QuietPillButton(
+                                    text = if (isFa) "حذف" else "Delete",
+                                    onClick = { storyPendingDeletion = story }
+                                )
+                            }
                         }
                     }
                 }
@@ -1007,6 +1055,7 @@ private fun NowPlayingSheet(
     raaviServerUrl: String = SomniaCloudGenerator.DEFAULT_RAAVI_SERVER_URL,
     onSaveRaaviServerUrl: (String) -> Unit = {},
     onTestRaaviServer: ((String, (Boolean, String) -> Unit) -> Unit)? = null,
+    onCancelGeneration: (String) -> Unit = {},
     lastGenerationMessage: String?,
     onClearGenerationMessage: () -> Unit,
     onClose: () -> Unit,
@@ -1537,11 +1586,25 @@ private fun NowPlayingSheet(
 
         if (isGenerating) {
             Spacer(modifier = Modifier.height(12.dp))
-            Text(
-                text = if (isFa) "در حال ساخت خودکار..." else "Generating in background...",
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.accent
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = if (isFa) "در حال ساخت خودکار صدا..." else "Generating audio...",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.accent
+                )
+                TextButton(
+                    onClick = { onCancelGeneration(story.id) }
+                ) {
+                    Text(
+                        text = if (isFa) "✕ لغو عملیات" else "✕ Cancel",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
         } else if (lastGenerationMessage != null) {
             Spacer(modifier = Modifier.height(12.dp))
             Text(

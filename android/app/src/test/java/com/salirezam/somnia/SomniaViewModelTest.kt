@@ -354,4 +354,19 @@ class SomniaViewModelTest {
             assertTrue(chunk.isNotBlank())
         }
     }
+
+    @Test
+    fun cancellationTokenAndCancelStoryGenerationWorkProperly() {
+        val token = com.salirezam.somnia.network.CancellationToken()
+        assertFalse(token.isCancelled)
+        token.cancel()
+        assertTrue(token.isCancelled)
+
+        val vm = SomniaViewModel()
+        val story = vm.state.value.stories.first()
+        // Simulate story in generating state
+        vm.cancelStoryGeneration(story.id)
+        assertFalse(vm.state.value.generatingStoryIds.contains(story.id))
+        assertTrue(vm.state.value.lastGenerationMessage?.contains("لغو") == true)
+    }
 }

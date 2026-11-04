@@ -38,6 +38,42 @@ import java.util.UUID
 import kotlin.math.cos
 import kotlin.math.sin
 
+class CancellationToken {
+    @Volatile
+    var isCancelled: Boolean = false
+        private set
+
+    @Volatile
+    private var activeConn: HttpURLConnection? = null
+
+    fun registerConnection(conn: HttpURLConnection) {
+        synchronized(this) {
+            if (isCancelled) {
+                runCatching { conn.disconnect() }
+                return
+            }
+            activeConn = conn
+        }
+    }
+
+    fun unregisterConnection(conn: HttpURLConnection) {
+        synchronized(this) {
+            if (activeConn == conn) {
+                activeConn = null
+            }
+        }
+    }
+
+    fun cancel() {
+        synchronized(this) {
+            isCancelled = true
+            val conn = activeConn
+            activeConn = null
+            runCatching { conn?.disconnect() }
+        }
+    }
+}
+
 class SomniaCloudGenerator(
     private val baseUrl: String = DEFAULT_OMNIVOICE_SPACE_URL
 ) {
@@ -499,8 +535,10 @@ class SomniaCloudGenerator(
         engine: VoiceEngine = VoiceEngine.OMNIVOICE,
         geminiApiKey: String = "",
         geminiVoiceId: String = "",
-        raaviServerUrl: String = DEFAULT_RAAVI_SERVER_URL
+        raaviServerUrl: String = DEFAULT_RAAVI_SERVER_URL,
+        cancellationToken: CancellationToken? = null
     ): Boolean = withContext(Dispatchers.IO) {
+        if (cancellationToken?.isCancelled == true) return@withContext false
         val vocalizedStoryText = if (language == StoryLanguage.FA && !PersianVocalizer.hasDiacritics(storyText)) {
             PersianVocalizer.vocalizePersianText(storyText, geminiApiKey)
         } else {
@@ -518,7 +556,8 @@ class SomniaCloudGenerator(
                 voiceSampleFile = voiceSampleFile,
                 destAudioFile = destAudioFile,
                 isFemaleVoice = isFemaleVoice,
-                serverUrl = raaviServerUrl
+                serverUrl = raaviServerUrl,
+                cancelToken = cancellationToken
             )
 
             VoiceEngine.OMNIVOICE -> tryOmniVoiceCloud(
@@ -1168,11 +1207,13 @@ class SomniaCloudGenerator(
         voiceSampleFile: File?,
         destAudioFile: File,
         isFemaleVoice: Boolean,
-        serverUrl: String
+        serverUrl: String,
+        cancelToken: CancellationToken? = null
     ): Boolean {
         var tempWav: File? = null
         val tempChunkFiles = mutableListOf<File>()
         return try {
+            if (cancelToken?.isCancelled == true) return false
             val baseUrl = normalizeRaaviUrl(serverUrl)
             if (baseUrl.isBlank()) return false
 
@@ -1182,7 +1223,8 @@ class SomniaCloudGenerator(
                 val wavFile = ensureWavFormat(voiceSampleFile).also {
                     if (it != voiceSampleFile) tempWav = it
                 }
-                val uploadedId = uploadVoiceToRaavi(wavFile, baseUrl)
+                val uploadedId = uploadVoiceToRaavi(wavFile, baseUrl, cancelToken)
+                if (cancelToken?.isCancelled == true) return false
                 if (!uploadedId.isNullOrBlank()) {
                     chosenVoice = uploadedId
                 }
@@ -1190,11 +1232,14 @@ class SomniaCloudGenerator(
 
             // 2. Split story into chunks <= 650 chars so it stays safely below max_text (800)
             val chunks = splitTextIntoChunks(storyText, maxChars = 650)
-            if (chunks.isEmpty()) return false
+            if (chunks.isEmpty() || cancelToken?.isCancelled == true) return false
 
             // 3. Synthesize chunks
             for ((idx, chunk) in chunks.withIndex()) {
-                val audioId = requestRaaviTts(chunk, chosenVoice, baseUrl) ?: return false
+                if (cancelToken?.isCancelled == true) return false
+                val audioId = requestRaaviTts(chunk, chosenVoice, baseUrl, cancelToken) ?: return false
+                if (cancelToken?.isCancelled == true) return false
+
                 val chunkDest = if (chunks.size == 1) {
                     destAudioFile
                 } else {
@@ -1202,89 +1247,117 @@ class SomniaCloudGenerator(
                         tempChunkFiles.add(it)
                     }
                 }
-                val ok = downloadRaaviAudio(audioId, chunkDest, baseUrl)
-                if (!ok || !chunkDest.exists() || chunkDest.length() <= 512) {
+                val ok = downloadRaaviAudio(audioId, chunkDest, baseUrl, cancelToken)
+                if (!ok || cancelToken?.isCancelled == true || !chunkDest.exists() || chunkDest.length() <= 512) {
                     return false
                 }
             }
 
             // 4. If multiple chunks, concatenate the WAV streams
             if (chunks.size > 1) {
+                if (cancelToken?.isCancelled == true) return false
                 val concatOk = concatenateWavFiles(tempChunkFiles, destAudioFile)
                 if (!concatOk) return false
             }
 
-            destAudioFile.exists() && destAudioFile.length() > 512
+            (cancelToken?.isCancelled != true) && destAudioFile.exists() && destAudioFile.length() > 512
         } catch (_: Exception) {
             false
         } finally {
             tempWav?.delete()
-            tempChunkFiles.forEach { it.delete() }
+            tempChunkFiles.forEach { runCatching { it.delete() } }
+            if (cancelToken?.isCancelled == true) {
+                runCatching { destAudioFile.delete() }
+            }
         }
     }
 
-    private fun uploadVoiceToRaavi(sampleFile: File, baseUrl: String): String? {
+    private fun uploadVoiceToRaavi(sampleFile: File, baseUrl: String, cancelToken: CancellationToken? = null): String? {
+        if (cancelToken?.isCancelled == true) return null
         val boundary = "----SomniaBoundary${UUID.randomUUID()}"
         val url = URL("$baseUrl/api/voice/upload")
         val conn = (url.openConnection() as HttpURLConnection).apply {
-            connectTimeout = 30_000
-            readTimeout = 45_000
+            connectTimeout = 60_000
+            readTimeout = 180_000 // 3 minutes
             doOutput = true
             requestMethod = "POST"
             setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
         }
-        conn.outputStream.use { out ->
-            val header = "--$boundary\r\n" +
-                "Content-Disposition: form-data; name=\"file\"; filename=\"${sampleFile.name}\"\r\n" +
-                "Content-Type: audio/wav\r\n\r\n"
-            out.write(header.toByteArray(Charsets.UTF_8))
-            sampleFile.inputStream().use { it.copyTo(out) }
-            out.write("\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8))
-            out.flush()
+        cancelToken?.registerConnection(conn)
+        return try {
+            conn.outputStream.use { out ->
+                val header = "--$boundary\r\n" +
+                    "Content-Disposition: form-data; name=\"file\"; filename=\"${sampleFile.name}\"\r\n" +
+                    "Content-Type: audio/wav\r\n\r\n"
+                out.write(header.toByteArray(Charsets.UTF_8))
+                sampleFile.inputStream().use { it.copyTo(out) }
+                out.write("\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8))
+                out.flush()
+            }
+            if (cancelToken?.isCancelled == true || conn.responseCode !in 200..299) return null
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val json = JSONObject(body)
+            json.optString("id", "").ifEmpty { null }
+        } catch (_: Exception) {
+            null
+        } finally {
+            cancelToken?.unregisterConnection(conn)
         }
-        if (conn.responseCode !in 200..299) return null
-        val body = conn.inputStream.bufferedReader().use { it.readText() }
-        val json = JSONObject(body)
-        return json.optString("id", "").ifEmpty { null }
     }
 
-    private fun requestRaaviTts(text: String, voice: String, baseUrl: String): String? {
+    private fun requestRaaviTts(text: String, voice: String, baseUrl: String, cancelToken: CancellationToken? = null): String? {
+        if (cancelToken?.isCancelled == true) return null
         val url = URL("$baseUrl/api/tts")
         val conn = (url.openConnection() as HttpURLConnection).apply {
-            connectTimeout = 30_000
-            readTimeout = 120_000
+            connectTimeout = 60_000
+            readTimeout = 300_000 // 5 minutes for heavy CPU inference
             doOutput = true
             requestMethod = "POST"
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
         }
-        val payload = JSONObject().apply {
-            put("text", text)
-            put("voice", voice)
-            put("pace", 1.0)
-            put("mode", "split")
+        cancelToken?.registerConnection(conn)
+        return try {
+            val payload = JSONObject().apply {
+                put("text", text)
+                put("voice", voice)
+                put("pace", 1.0)
+                put("mode", "split")
+            }
+            conn.outputStream.use { out ->
+                out.write(payload.toString().toByteArray(Charsets.UTF_8))
+                out.flush()
+            }
+            if (cancelToken?.isCancelled == true || conn.responseCode !in 200..299) return null
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val json = JSONObject(body)
+            json.optString("id", "").ifEmpty { null }
+        } catch (_: Exception) {
+            null
+        } finally {
+            cancelToken?.unregisterConnection(conn)
         }
-        conn.outputStream.use { out ->
-            out.write(payload.toString().toByteArray(Charsets.UTF_8))
-            out.flush()
-        }
-        if (conn.responseCode !in 200..299) return null
-        val body = conn.inputStream.bufferedReader().use { it.readText() }
-        val json = JSONObject(body)
-        return json.optString("id", "").ifEmpty { null }
     }
 
-    private fun downloadRaaviAudio(audioId: String, destFile: File, baseUrl: String): Boolean {
+    private fun downloadRaaviAudio(audioId: String, destFile: File, baseUrl: String, cancelToken: CancellationToken? = null): Boolean {
+        if (cancelToken?.isCancelled == true) return false
         val url = URL("$baseUrl/api/audio/$audioId")
         val conn = (url.openConnection() as HttpURLConnection).apply {
-            connectTimeout = 20_000
-            readTimeout = 60_000
+            connectTimeout = 60_000
+            readTimeout = 180_000 // 3 minutes
             requestMethod = "GET"
         }
-        if (conn.responseCode !in 200..299) return false
-        conn.inputStream.use { input ->
-            destFile.outputStream().use { output -> input.copyTo(output) }
+        cancelToken?.registerConnection(conn)
+        return try {
+            if (cancelToken?.isCancelled == true || conn.responseCode !in 200..299) return false
+            conn.inputStream.use { input ->
+                destFile.outputStream().use { output -> input.copyTo(output) }
+            }
+            (cancelToken?.isCancelled != true) && destFile.exists() && destFile.length() > 512
+        } catch (_: Exception) {
+            false
+        } finally {
+            cancelToken?.unregisterConnection(conn)
         }
-        return destFile.exists() && destFile.length() > 512
     }
 
     internal fun splitTextIntoChunks(text: String, maxChars: Int = 650): List<String> {
