@@ -497,7 +497,8 @@ class SomniaCloudGenerator(
         isFemaleVoice: Boolean = false,
         engine: VoiceEngine = VoiceEngine.OMNIVOICE,
         geminiApiKey: String = "",
-        geminiVoiceId: String = ""
+        geminiVoiceId: String = "",
+        raaviServerUrl: String = DEFAULT_RAAVI_SERVER_URL
     ): Boolean = withContext(Dispatchers.IO) {
         val vocalizedStoryText = if (language == StoryLanguage.FA && !PersianVocalizer.hasDiacritics(storyText)) {
             PersianVocalizer.vocalizePersianText(storyText, geminiApiKey)
@@ -511,6 +512,14 @@ class SomniaCloudGenerator(
         }
 
         when (engine) {
+            VoiceEngine.RAAVI_TTS -> tryRaaviTts(
+                storyText = vocalizedStoryText,
+                voiceSampleFile = voiceSampleFile,
+                destAudioFile = destAudioFile,
+                isFemaleVoice = isFemaleVoice,
+                serverUrl = raaviServerUrl
+            )
+
             VoiceEngine.OMNIVOICE -> tryOmniVoiceCloud(
                 storyText = vocalizedStoryText,
                 language = language,
@@ -1153,7 +1162,208 @@ class SomniaCloudGenerator(
         return destFile.exists() && destFile.length() > 512
     }
 
+    private fun tryRaaviTts(
+        storyText: String,
+        voiceSampleFile: File?,
+        destAudioFile: File,
+        isFemaleVoice: Boolean,
+        serverUrl: String
+    ): Boolean {
+        var tempWav: File? = null
+        val tempChunkFiles = mutableListOf<File>()
+        return try {
+            val baseUrl = serverUrl.trim().removeSuffix("/")
+            if (baseUrl.isBlank()) return false
+
+            // 1. Determine voice: upload sample if present, or fallback to builtin voice
+            var chosenVoice = if (isFemaleVoice) "female_narration.wav" else "male_hello.wav"
+            if (voiceSampleFile != null && voiceSampleFile.exists() && voiceSampleFile.length() > 512) {
+                val wavFile = ensureWavFormat(voiceSampleFile).also {
+                    if (it != voiceSampleFile) tempWav = it
+                }
+                val uploadedId = uploadVoiceToRaavi(wavFile, baseUrl)
+                if (!uploadedId.isNullOrBlank()) {
+                    chosenVoice = uploadedId
+                }
+            }
+
+            // 2. Split story into chunks <= 650 chars so it stays safely below max_text (800)
+            val chunks = splitTextIntoChunks(storyText, maxChars = 650)
+            if (chunks.isEmpty()) return false
+
+            // 3. Synthesize chunks
+            for ((idx, chunk) in chunks.withIndex()) {
+                val audioId = requestRaaviTts(chunk, chosenVoice, baseUrl) ?: return false
+                val chunkDest = if (chunks.size == 1) {
+                    destAudioFile
+                } else {
+                    File(destAudioFile.parentFile, "${destAudioFile.nameWithoutExtension}_raavi_$idx.wav").also {
+                        tempChunkFiles.add(it)
+                    }
+                }
+                val ok = downloadRaaviAudio(audioId, chunkDest, baseUrl)
+                if (!ok || !chunkDest.exists() || chunkDest.length() <= 512) {
+                    return false
+                }
+            }
+
+            // 4. If multiple chunks, concatenate the WAV streams
+            if (chunks.size > 1) {
+                val concatOk = concatenateWavFiles(tempChunkFiles, destAudioFile)
+                if (!concatOk) return false
+            }
+
+            destAudioFile.exists() && destAudioFile.length() > 512
+        } catch (_: Exception) {
+            false
+        } finally {
+            tempWav?.delete()
+            tempChunkFiles.forEach { it.delete() }
+        }
+    }
+
+    private fun uploadVoiceToRaavi(sampleFile: File, baseUrl: String): String? {
+        val boundary = "----SomniaBoundary${UUID.randomUUID()}"
+        val url = URL("$baseUrl/api/voice/upload")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            connectTimeout = 30_000
+            readTimeout = 45_000
+            doOutput = true
+            requestMethod = "POST"
+            setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+        }
+        conn.outputStream.use { out ->
+            val header = "--$boundary\r\n" +
+                "Content-Disposition: form-data; name=\"file\"; filename=\"${sampleFile.name}\"\r\n" +
+                "Content-Type: audio/wav\r\n\r\n"
+            out.write(header.toByteArray(Charsets.UTF_8))
+            sampleFile.inputStream().use { it.copyTo(out) }
+            out.write("\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8))
+            out.flush()
+        }
+        if (conn.responseCode !in 200..299) return null
+        val body = conn.inputStream.bufferedReader().use { it.readText() }
+        val json = JSONObject(body)
+        return json.optString("id", "").ifEmpty { null }
+    }
+
+    private fun requestRaaviTts(text: String, voice: String, baseUrl: String): String? {
+        val url = URL("$baseUrl/api/tts")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            connectTimeout = 30_000
+            readTimeout = 120_000
+            doOutput = true
+            requestMethod = "POST"
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
+        val payload = JSONObject().apply {
+            put("text", text)
+            put("voice", voice)
+            put("pace", 1.0)
+            put("mode", "split")
+        }
+        conn.outputStream.use { out ->
+            out.write(payload.toString().toByteArray(Charsets.UTF_8))
+            out.flush()
+        }
+        if (conn.responseCode !in 200..299) return null
+        val body = conn.inputStream.bufferedReader().use { it.readText() }
+        val json = JSONObject(body)
+        return json.optString("id", "").ifEmpty { null }
+    }
+
+    private fun downloadRaaviAudio(audioId: String, destFile: File, baseUrl: String): Boolean {
+        val url = URL("$baseUrl/api/audio/$audioId")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            connectTimeout = 20_000
+            readTimeout = 60_000
+            requestMethod = "GET"
+        }
+        if (conn.responseCode !in 200..299) return false
+        conn.inputStream.use { input ->
+            destFile.outputStream().use { output -> input.copyTo(output) }
+        }
+        return destFile.exists() && destFile.length() > 512
+    }
+
+    internal fun splitTextIntoChunks(text: String, maxChars: Int = 650): List<String> {
+        val clean = text.trim()
+        if (clean.length <= maxChars) return listOf(clean)
+        val sentences = clean.split(Regex("(?<=[.!?؟…\\n])\\s+")).filter { it.isNotBlank() }
+        if (sentences.isEmpty()) return listOf(clean)
+        val chunks = mutableListOf<String>()
+        val current = StringBuilder()
+        for (s in sentences) {
+            if (current.isNotEmpty() && current.length + s.length + 1 > maxChars) {
+                chunks.add(current.toString().trim())
+                current.clear()
+            }
+            if (current.isNotEmpty()) current.append(" ")
+            current.append(s)
+        }
+        if (current.isNotEmpty()) chunks.add(current.toString().trim())
+        return chunks
+    }
+
+    private fun concatenateWavFiles(files: List<File>, destFile: File): Boolean {
+        val validFiles = files.filter { it.exists() && it.length() > 44 }
+        if (validFiles.isEmpty()) return false
+        if (validFiles.size == 1) {
+            validFiles.first().copyTo(destFile, overwrite = true)
+            return destFile.exists() && destFile.length() > 512
+        }
+
+        val firstBytes = validFiles.first().readBytes()
+        val dataOffset = findWavDataOffset(firstBytes)
+        if (dataOffset < 0) {
+            validFiles.first().copyTo(destFile, overwrite = true)
+            return destFile.exists()
+        }
+
+        val pcmStreams = mutableListOf<ByteArray>()
+        var totalPcmSize = 0
+        for (f in validFiles) {
+            val bytes = f.readBytes()
+            val off = findWavDataOffset(bytes)
+            if (off >= 0 && off + 4 <= bytes.size) {
+                val chunkSize = ByteBuffer.wrap(bytes, off, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                val actualDataSize = if (chunkSize in 1..(bytes.size - off - 4)) chunkSize else (bytes.size - off - 4)
+                val pcm = bytes.copyOfRange(off + 4, off + 4 + actualDataSize)
+                pcmStreams.add(pcm)
+                totalPcmSize += pcm.size
+            }
+        }
+
+        val header = firstBytes.copyOf(dataOffset + 4)
+        val riffSize = header.size + totalPcmSize - 8
+        ByteBuffer.wrap(header, 4, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(riffSize)
+        ByteBuffer.wrap(header, dataOffset, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(totalPcmSize)
+
+        destFile.outputStream().use { out ->
+            out.write(header)
+            for (pcm in pcmStreams) {
+                out.write(pcm)
+            }
+            out.flush()
+        }
+        return destFile.exists() && destFile.length() > 512
+    }
+
+    private fun findWavDataOffset(bytes: ByteArray): Int {
+        for (i in 12 until bytes.size - 8) {
+            if (bytes[i] == 'd'.code.toByte() &&
+                bytes[i + 1] == 'a'.code.toByte() &&
+                bytes[i + 2] == 't'.code.toByte() &&
+                bytes[i + 3] == 'a'.code.toByte()
+            ) {
+                return i + 4
+            }
+        }
+        return -1
+    }
+
     companion object {
+        const val DEFAULT_RAAVI_SERVER_URL = "https://raavi-alireza.duckdns.org"
         const val DEFAULT_OMNIVOICE_SPACE_URL = "https://k2-fsa-omnivoice.hf.space"
         const val POCKET_TTS_FARSI_SPACE_URL = "https://nikravan-pocket-tts-farsi-v2.hf.space"
         const val POCKET_TTS_FARSI_BACKUP_SPACE_URL = "https://hugging-apps-pocket-tts-farsi-demo.hf.space"

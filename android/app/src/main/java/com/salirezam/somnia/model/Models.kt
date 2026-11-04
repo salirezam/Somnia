@@ -12,6 +12,13 @@ enum class VoiceEngine(
     val descFa: String,
     val descEn: String
 ) {
+    RAAVI_TTS(
+        key = "raavi_tts",
+        labelFa = "راوی پارسی‌گو (Raavi TTS سرور اختصاصی)",
+        labelEn = "Raavi Persian TTS (Custom Server)",
+        descFa = "سنتز سریع و شبیه‌سازی صدای فارسی با سرور اختصاصی راوی",
+        descEn = "Persian neural TTS and voice cloning via dedicated Raavi server"
+    ),
     OMNIVOICE(
         key = "omnivoice",
         labelFa = "OmniVoice (شبیه‌سازی صدای نمونه)",

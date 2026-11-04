@@ -51,6 +51,7 @@ data class SomniaUiState(
     val selectedVoiceEngine: VoiceEngine = VoiceEngine.OMNIVOICE,
     val selectedCoverEngine: CoverEngine = CoverEngine.SOMNIA_CARTOON,
     val geminiApiKey: String = "",
+    val raaviServerUrl: String = "https://raavi-alireza.duckdns.org",
     val isVocalizingText: Boolean = false,
     val lastGenerationMessage: String? = null,
     val generatingStoryIds: Set<String> = emptySet(),
@@ -811,6 +812,11 @@ class SomniaViewModel : ViewModel() {
         updateAndPersist { it.copy(geminiApiKey = trimmed) }
     }
 
+    fun setRaaviServerUrl(url: String) {
+        val clean = url.trim().removeSuffix("/")
+        updateAndPersist { it.copy(raaviServerUrl = clean.ifEmpty { "https://raavi-alireza.duckdns.org" }) }
+    }
+
     fun vocalizeStoryText(
         storyId: String,
         geminiApiKey: String = _state.value.geminiApiKey,
@@ -990,7 +996,8 @@ class SomniaViewModel : ViewModel() {
                 isFemaleVoice = isFemale,
                 engine = engine,
                 geminiApiKey = _state.value.geminiApiKey,
-                geminiVoiceId = voiceProfile?.geminiVoiceId ?: ""
+                geminiVoiceId = voiceProfile?.geminiVoiceId ?: "",
+                raaviServerUrl = _state.value.raaviServerUrl
             )
             if (audioOk) {
                 anySuccess = true

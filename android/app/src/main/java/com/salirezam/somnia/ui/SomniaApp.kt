@@ -105,6 +105,7 @@ import com.salirezam.somnia.model.VoiceMood
 import com.salirezam.somnia.model.VoiceProfile
 import com.salirezam.somnia.model.formatSeconds
 import com.salirezam.somnia.model.toLocalizedDigits
+import com.salirezam.somnia.network.SomniaCloudGenerator
 import com.salirezam.somnia.ui.theme.LocalSomniaColors
 import com.salirezam.somnia.ui.theme.SomniaTheme
 import com.salirezam.somnia.ui.theme.ThemeMode
@@ -255,9 +256,12 @@ fun SomniaApp(
                     onSeekBy = viewModel::seekBySeconds,
                     onSeekFraction = viewModel::seekToFraction,
                     onCycleSleepTimer = viewModel::cycleSleepTimer,
+                    raaviServerUrl = state.raaviServerUrl,
+                    onSaveRaaviServerUrl = viewModel::setRaaviServerUrl,
                     onSelectVoice = viewModel::selectActiveVoice,
-                    onRegenerateVoice = { voiceIds, engine, apiKey ->
+                    onRegenerateVoice = { voiceIds, engine, apiKey, raaviUrl ->
                         if (apiKey.isNotBlank()) viewModel.setGeminiApiKey(apiKey)
+                        if (raaviUrl.isNotBlank()) viewModel.setRaaviServerUrl(raaviUrl)
                         viewModel.regenerateStoryVoice(activeStory.id, voiceIds, engine)
                     },
                     onRegenerateCovers = { engine ->
@@ -347,6 +351,8 @@ fun SomniaApp(
                     selectedVoiceEngine = state.selectedVoiceEngine,
                     storage = storage,
                     voiceRecorder = voiceRecorder,
+                    raaviServerUrl = state.raaviServerUrl,
+                    onSaveRaaviServerUrl = viewModel::setRaaviServerUrl,
                     onDismiss = { viewModel.openRecordVoice(false) },
                     onSaveVoice = { id, nameFa, nameEn, path, secs, moods, engine, geminiId, scripts ->
                         viewModel.saveVoiceProfile(
@@ -957,6 +963,8 @@ private fun NowPlayingSheet(
     selectedVoiceEngine: VoiceEngine,
     selectedCoverEngine: CoverEngine,
     geminiApiKey: String,
+    raaviServerUrl: String = SomniaCloudGenerator.DEFAULT_RAAVI_SERVER_URL,
+    onSaveRaaviServerUrl: (String) -> Unit = {},
     lastGenerationMessage: String?,
     onClearGenerationMessage: () -> Unit,
     onClose: () -> Unit,
@@ -965,7 +973,7 @@ private fun NowPlayingSheet(
     onSeekFraction: (Float) -> Unit,
     onCycleSleepTimer: () -> Unit,
     onSelectVoice: (String) -> Unit,
-    onRegenerateVoice: (List<String>, VoiceEngine, String) -> Unit,
+    onRegenerateVoice: (List<String>, VoiceEngine, String, String) -> Unit,
     onRegenerateCovers: (CoverEngine) -> Unit,
     onVocalizeStoryText: (String, Boolean, VoiceEngine) -> Unit,
     onSaveVoiceGeminiId: (String, String) -> Unit = { _, _ -> },
@@ -1000,6 +1008,9 @@ private fun NowPlayingSheet(
     }
     var apiKeyDraft by remember(geminiApiKey) {
         mutableStateOf(geminiApiKey)
+    }
+    var raaviUrlDraft by remember(raaviServerUrl) {
+        mutableStateOf(raaviServerUrl)
     }
     var chosenVoiceGeminiVoiceId by remember(activeVoiceId) {
         mutableStateOf(voices.find { it.id == activeVoiceId }?.geminiVoiceId ?: "")
@@ -1669,6 +1680,7 @@ private fun NowPlayingSheet(
                                 VoiceEngine.OMNIVOICE -> Icons.Outlined.RecordVoiceOver
                                 VoiceEngine.POCKET_TTS_FARSI -> Icons.Outlined.Bolt
                                 VoiceEngine.GEMINI_FLASH_TTS -> Icons.Outlined.AutoAwesome
+                                VoiceEngine.RAAVI_TTS -> Icons.Outlined.GraphicEq
                                 VoiceEngine.GOOGLE_TTS -> Icons.AutoMirrored.Outlined.VolumeUp
                                 VoiceEngine.LOCAL_SAMPLE -> Icons.Outlined.MicNone
                             }
@@ -1737,6 +1749,19 @@ private fun NowPlayingSheet(
                                 onVoiceIdChange = {
                                     chosenVoiceGeminiVoiceId = it
                                     onSaveVoiceGeminiId(activeVoiceId, it)
+                                },
+                                uiLanguage = uiLanguage
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+
+                        if (chosenVoiceEngine == VoiceEngine.RAAVI_TTS) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            RaaviServerConfigBox(
+                                serverUrl = raaviUrlDraft,
+                                onServerUrlChange = {
+                                    raaviUrlDraft = it
+                                    onSaveRaaviServerUrl(it)
                                 },
                                 uiLanguage = uiLanguage
                             )
@@ -1850,7 +1875,7 @@ private fun NowPlayingSheet(
                         confirmTarget = null
                         when (action) {
                             RegenerateConfirmTarget.COVERS -> onRegenerateCovers(chosenCoverEngine)
-                            RegenerateConfirmTarget.VOICE -> onRegenerateVoice(chosenIds, chosenVoiceEngine, apiKeyDraft)
+                            RegenerateConfirmTarget.VOICE -> onRegenerateVoice(chosenIds, chosenVoiceEngine, apiKeyDraft, raaviUrlDraft)
                             RegenerateConfirmTarget.VOCALIZE ->
                                 onVocalizeStoryText(apiKeyDraft, alsoRegenVoiceAfterVocalize, chosenVoiceEngine)
                         }
@@ -2452,6 +2477,8 @@ private fun RecordVoiceSheet(
     selectedVoiceEngine: VoiceEngine,
     storage: SomniaStorage?,
     voiceRecorder: VoiceRecorderController?,
+    raaviServerUrl: String = SomniaCloudGenerator.DEFAULT_RAAVI_SERVER_URL,
+    onSaveRaaviServerUrl: (String) -> Unit = {},
     onDismiss: () -> Unit,
     onSaveVoice: (String?, String, String, String?, Int, Map<VoiceMood, String>, VoiceEngine, String, Map<VoiceMood, String>) -> Unit,
     onDeleteVoice: (String) -> Unit
@@ -2463,6 +2490,7 @@ private fun RecordVoiceSheet(
     }
     var selectedMood by remember { mutableStateOf(VoiceMood.CALM) }
     var voiceEngine by remember(selectedVoiceEngine) { mutableStateOf(selectedVoiceEngine) }
+    var raaviUrlDraft by remember(raaviServerUrl) { mutableStateOf(raaviServerUrl) }
     var isRecording by remember { mutableStateOf(false) }
     var isPreviewPlaying by remember(selectedMood) { mutableStateOf(false) }
     var recordingSeconds by remember { mutableIntStateOf(0) }
@@ -2824,6 +2852,18 @@ private fun RecordVoiceSheet(
             GeminiVoiceReplicationGuide(
                 voiceId = geminiVoiceId,
                 onVoiceIdChange = { geminiVoiceId = it },
+                uiLanguage = uiLanguage
+            )
+        }
+
+        if (voiceEngine == VoiceEngine.RAAVI_TTS) {
+            Spacer(modifier = Modifier.height(10.dp))
+            RaaviServerConfigBox(
+                serverUrl = raaviUrlDraft,
+                onServerUrlChange = {
+                    raaviUrlDraft = it
+                    onSaveRaaviServerUrl(it)
+                },
                 uiLanguage = uiLanguage
             )
         }
@@ -3454,6 +3494,99 @@ private fun GeminiVoiceReplicationGuide(
                         color = colors.onAccent
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RaaviServerConfigBox(
+    serverUrl: String,
+    onServerUrlChange: (String) -> Unit,
+    uiLanguage: StoryLanguage,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalSomniaColors.current
+    val isFa = uiLanguage == StoryLanguage.FA
+    var isExpanded by remember { mutableStateOf(false) }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = serverUrl,
+            onValueChange = onServerUrlChange,
+            label = {
+                Text(
+                    text = if (isFa) "آدرس سرور راوی (Raavi Server URL)" else "Raavi Server URL",
+                    color = colors.textSecondary
+                )
+            },
+            placeholder = {
+                Text(
+                    text = SomniaCloudGenerator.DEFAULT_RAAVI_SERVER_URL,
+                    color = colors.textSecondary.copy(alpha = 0.6f)
+                )
+            },
+            trailingIcon = {
+                if (serverUrl.isNotBlank() && serverUrl != SomniaCloudGenerator.DEFAULT_RAAVI_SERVER_URL) {
+                    IconButton(onClick = { onServerUrlChange(SomniaCloudGenerator.DEFAULT_RAAVI_SERVER_URL) }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "Reset default URL",
+                            tint = colors.textSecondary
+                        )
+                    }
+                }
+            },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.background.copy(alpha = 0.55f))
+                .border(1.dp, colors.divider, RoundedCornerShape(12.dp))
+                .padding(12.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { isExpanded = !isExpanded },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isFa) "🎙️ درباره موتور اختصاصی راوی (Raavi TTS)" else "🎙️ About Raavi Persian TTS Server",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.accent
+                )
+                Text(
+                    text = if (isExpanded) "▲" else "▼",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
+                )
+            }
+
+            if (isExpanded) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = if (isFa) {
+                        "• موتور راوی (Raavi TTS) یک مدل پیشرفته هوش مصنوعی متن‌به‌صدا با پشتیبانی تخصصی از زبان فارسی است.\n" +
+                        "• قابلیت شبیه‌سازی صدا (Zero-Shot Voice Cloning): در صورت ضبط یا بارگذاری نمونه صدا، صدای شما به سرور اختصاصی ارسال شده و قصه با لحن و جنس صدای شما بازتولید می‌شود.\n" +
+                        "• در صورت عدم وجود نمونه صدا، از گوینده پیش‌فرض فارسی با لحن آرام‌بخش استفاده خواهد شد.\n" +
+                        "• تقسیم‌بندی هوشمند جملات: قصه‌های طولانی به طور خودکار به قطعات بهینه تقسیم و در یک فایل صوتی پیوسته تجمیع می‌شوند."
+                    } else {
+                        "• Raavi TTS is an advanced Persian neural text-to-speech engine optimized for Persian bedtime stories.\n" +
+                        "• Zero-Shot Voice Cloning: When a recorded voice sample is present, it clones your voice dynamically to narrate the story.\n" +
+                        "• Default Narration: If no voice sample is recorded, high-quality default Persian narrators will read the story.\n" +
+                        "• Automatic Smart Chunking: Long stories are split at natural punctuation boundaries and joined seamlessly into WAV audio."
+                    },
+                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp),
+                    color = colors.textSecondary
+                )
             }
         }
     }

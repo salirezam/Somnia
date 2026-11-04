@@ -314,4 +314,34 @@ class SomniaViewModelTest {
         // Uncustomized mood falls back to default script
         assertEquals(VoiceMood.SLEEPY.scriptFa, updatedDad.sampleScriptForMood(VoiceMood.SLEEPY, StoryLanguage.FA))
     }
+
+    @Test
+    fun raaviTtsEngineCanBeSelectedAndServerUrlConfigured() {
+        val vm = SomniaViewModel()
+        assertEquals("https://raavi-alireza.duckdns.org", vm.state.value.raaviServerUrl)
+
+        vm.selectVoiceEngine(VoiceEngine.RAAVI_TTS)
+        assertEquals(VoiceEngine.RAAVI_TTS, vm.state.value.selectedVoiceEngine)
+        assertEquals("raavi_tts", VoiceEngine.RAAVI_TTS.key)
+        assertEquals(VoiceEngine.RAAVI_TTS, VoiceEngine.fromKey("raavi_tts"))
+
+        vm.setRaaviServerUrl("https://custom-raavi.duckdns.org")
+        assertEquals("https://custom-raavi.duckdns.org", vm.state.value.raaviServerUrl)
+
+        // Text splitting logic for long stories
+        val generator = com.salirezam.somnia.network.SomniaCloudGenerator()
+        val shortText = "یکی بود یکی نبود. زیر گنبد کبود."
+        val shortChunks = generator.splitTextIntoChunks(shortText, 650)
+        assertEquals(1, shortChunks.size)
+        assertEquals(shortText, shortChunks.first())
+
+        val longSentence = "قصه‌ای پر از کلمات زیبا و آرامش‌بخش برای خواب راحت کودکان. "
+        val longText = longSentence.repeat(25) // ~1450 chars
+        val chunks = generator.splitTextIntoChunks(longText, 650)
+        assertTrue(chunks.size > 1)
+        chunks.forEach { chunk ->
+            assertTrue(chunk.length <= 650)
+            assertTrue(chunk.isNotBlank())
+        }
+    }
 }
