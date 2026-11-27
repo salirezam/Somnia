@@ -284,7 +284,7 @@ data class Story(
     fun sceneFractionRange(sceneIndex: Int): Pair<Float, Float> {
         if (scenes.isEmpty()) return Pair(0f, 1f)
         val safeIdx = sceneIndex.coerceIn(0, scenes.lastIndex)
-        val weights = scenes.map { it.excerpt.trim().length.coerceAtLeast(24).toFloat() }
+        val weights = scenes.map { estimateSpokenDurationUnits(it.excerpt) }
         val totalWeight = weights.sum().coerceAtLeast(1f)
         var acc = 0f
         for (i in 0 until safeIdx) {
@@ -306,7 +306,7 @@ data class Story(
             )
         }
         val clamped = fraction.coerceIn(0f, 0.9999f)
-        val weights = scenes.map { it.excerpt.trim().length.coerceAtLeast(24).toFloat() }
+        val weights = scenes.map { estimateSpokenDurationUnits(it.excerpt) }
         val totalWeight = weights.sum().coerceAtLeast(1f)
         val targetWeight = clamped * totalWeight
         var acc = 0f
@@ -333,6 +333,21 @@ data class Playlist(
 ) {
     fun displayTitle(lang: StoryLanguage): String =
         if (lang == StoryLanguage.FA) titleFa else titleEn
+}
+
+fun estimateSpokenDurationUnits(text: String): Float {
+    val clean = text.replace(Regex("[\\u064B-\\u065F\\u0670\\u200C\\u200D«»\"'()\\[\\]]"), "").trim()
+    if (clean.isEmpty()) return 12f
+    var units = 0f
+    for (ch in clean) {
+        units += when (ch) {
+            '.', '!', '?', '؟', '…', '\n' -> 13f   // Sentence pause (~0.6s in Persian TTS)
+            '،', ',', '؛', ';', ':' -> 5.5f        // Clause pause (~0.25s)
+            ' ', '\t' -> 0.6f                      // Inter-word breath
+            else -> 1.0f                           // Spoken character
+        }
+    }
+    return units.coerceAtLeast(12f)
 }
 
 fun Int.toLocalizedDigits(lang: StoryLanguage): String {

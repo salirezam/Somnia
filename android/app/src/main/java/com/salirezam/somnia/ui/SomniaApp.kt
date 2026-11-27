@@ -129,6 +129,7 @@ import com.salirezam.somnia.model.StoryLanguage
 import com.salirezam.somnia.model.VoiceEngine
 import com.salirezam.somnia.model.VoiceMood
 import com.salirezam.somnia.model.VoiceProfile
+import com.salirezam.somnia.model.estimateSpokenDurationUnits
 import com.salirezam.somnia.model.formatSeconds
 import com.salirezam.somnia.model.toLocalizedDigits
 import com.salirezam.somnia.network.SomniaCloudGenerator
@@ -4601,9 +4602,30 @@ private fun FullScreenStorybookDialog(
         if (words.isEmpty()) {
             buildAnnotatedString { append(sceneText) }
         } else {
-            val activeWordIdx = (localSceneProgress * words.size).toInt().coerceIn(0, words.lastIndex)
-            val highlightStart = (activeWordIdx - 1).coerceAtLeast(0)
-            val highlightEnd = (activeWordIdx + 1).coerceAtMost(words.lastIndex)
+            // Weight each word by its actual spoken duration (letters + punctuation pauses)
+            val wordWeights = words.map { estimateSpokenDurationUnits(it) }
+            val totalWeight = wordWeights.sum().coerceAtLeast(1f)
+            val targetWeight = localSceneProgress * totalWeight
+            var acc = 0f
+            var activeWordIdx = words.lastIndex
+            for (i in words.indices) {
+                acc += wordWeights[i]
+                if (targetWeight <= acc) {
+                    activeWordIdx = i
+                    break
+                }
+            }
+            // Find the sentence containing activeWordIdx for gentle sentence-level context
+            var sentStart = activeWordIdx
+            while (sentStart > 0 && !words[sentStart - 1].any { it in ".!?؟…" }) {
+                sentStart--
+            }
+            var sentEnd = activeWordIdx
+            while (sentEnd < words.lastIndex && !words[sentEnd].any { it in ".!?؟…" }) {
+                sentEnd++
+            }
+            val highlightStart = (activeWordIdx - 1).coerceAtLeast(sentStart)
+            val highlightEnd = (activeWordIdx + 1).coerceAtMost(sentEnd)
             buildAnnotatedString {
                 words.forEachIndexed { idx, word ->
                     if (idx > 0) append(" ")
@@ -4612,23 +4634,33 @@ private fun FullScreenStorybookDialog(
                             withStyle(
                                 SpanStyle(
                                     color = colors.accent,
-                                    background = colors.accent.copy(alpha = 0.20f),
+                                    background = colors.accent.copy(alpha = 0.22f),
                                     fontWeight = FontWeight.Bold
                                 )
                             ) {
                                 append(word)
                             }
                         }
-                        idx < highlightStart -> {
+                        idx in sentStart..sentEnd -> {
                             withStyle(
-                                SpanStyle(color = colors.textPrimary.copy(alpha = 0.88f))
+                                SpanStyle(
+                                    color = colors.textPrimary,
+                                    background = colors.accent.copy(alpha = 0.08f)
+                                )
+                            ) {
+                                append(word)
+                            }
+                        }
+                        idx < sentStart -> {
+                            withStyle(
+                                SpanStyle(color = colors.textPrimary.copy(alpha = 0.80f))
                             ) {
                                 append(word)
                             }
                         }
                         else -> {
                             withStyle(
-                                SpanStyle(color = colors.textSecondary.copy(alpha = 0.72f))
+                                SpanStyle(color = colors.textSecondary.copy(alpha = 0.68f))
                             ) {
                                 append(word)
                             }
