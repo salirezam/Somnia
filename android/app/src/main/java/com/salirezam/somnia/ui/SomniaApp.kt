@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Forward10
+import androidx.compose.material.icons.outlined.Forward5
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.MicNone
@@ -60,6 +62,7 @@ import androidx.compose.material.icons.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Replay10
+import androidx.compose.material.icons.outlined.Replay5
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.VolumeUp
@@ -99,13 +102,20 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.salirezam.somnia.audio.VoiceRecorderController
 import com.salirezam.somnia.data.SomniaStorage
 import com.salirezam.somnia.model.CoverEngine
@@ -1217,6 +1227,7 @@ private fun NowPlayingSheet(
     val totalScenesStr = sceneCount.toLocalizedDigits(uiLanguage)
     var showStoryText by remember { mutableStateOf(false) }
     var showFullStoryText by remember { mutableStateOf(true) }
+    var showFullScreenStorybook by remember { mutableStateOf(false) }
     var isVoicePickerOpen by remember { mutableStateOf(false) }
     var isOptionsMenuOpen by remember { mutableStateOf(false) }
     var confirmTarget by remember { mutableStateOf<RegenerateConfirmTarget?>(null) }
@@ -1584,7 +1595,7 @@ private fun NowPlayingSheet(
                     cornerRadius = 36.dp,
                     localImagePath = sceneToShow.localImagePath
                         ?: if (sceneToShow.index == 0) story.illustration.localImagePath else null,
-                    modifier = Modifier.clickable { showStoryText = true }
+                    modifier = Modifier.clickable { showFullScreenStorybook = true }
                 )
             }
         }
@@ -1615,7 +1626,7 @@ private fun NowPlayingSheet(
                                     shape = RoundedCornerShape(12.dp)
                                 )
                                 .clickable {
-                                    val targetFrac = (scene.index.toFloat() + 0.05f) / story.scenes.size.toFloat()
+                                    val targetFrac = story.sceneFractionRange(scene.index).first + 0.002f
                                     onSeekFraction(targetFrac.coerceIn(0f, 0.99f))
                                 }
                         ) {
@@ -1637,12 +1648,15 @@ private fun NowPlayingSheet(
                 if (isFa) "در حال مطالعه متن قصه · صحنه $sceneNumStr از $totalScenesStr"
                 else "Reading story text · Scene $sceneNumStr of $totalScenesStr"
             } else {
-                if (isFa) "تصویر صحنه $sceneNumStr از $totalScenesStr (برای مطالعه متن قصه لمس کنید)"
-                else "Scene $sceneNumStr of $totalScenesStr cover (tap to read story text)"
+                if (isFa) "صحنه $sceneNumStr از $totalScenesStr · برای نمایش تمام‌صفحه روی تصویر بزنید"
+                else "Scene $sceneNumStr of $totalScenesStr · Tap picture for full-screen story"
             },
             style = MaterialTheme.typography.labelMedium,
             color = colors.textSecondary,
-            textAlign = TextAlign.Center
+            textAlign = TextAlign.Center,
+            modifier = Modifier.clickable {
+                if (showStoryText) showStoryText = false else showFullScreenStorybook = true
+            }
         )
 
         Spacer(modifier = Modifier.height(20.dp))
@@ -1836,6 +1850,20 @@ private fun NowPlayingSheet(
         }
 
         Spacer(modifier = Modifier.height(24.dp))
+    }
+
+    if (showFullScreenStorybook) {
+        FullScreenStorybookDialog(
+            story = story,
+            uiLanguage = uiLanguage,
+            isPlaying = isPlaying,
+            elapsedSeconds = elapsedSeconds,
+            totalSeconds = totalSeconds,
+            onPlayPause = onPlayPause,
+            onSeekBy = onSeekBy,
+            onSeekFraction = onSeekFraction,
+            onDismiss = { showFullScreenStorybook = false }
+        )
     }
 
     val pendingTarget = confirmTarget
@@ -4496,6 +4524,307 @@ private fun CillaMiniConfigBox(
                 style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp),
                 color = colors.textSecondary
             )
+        }
+    }
+}
+
+@Composable
+private fun FullScreenStorybookDialog(
+    story: Story,
+    uiLanguage: StoryLanguage,
+    isPlaying: Boolean,
+    elapsedSeconds: Int,
+    totalSeconds: Int,
+    onPlayPause: () -> Unit,
+    onSeekBy: (Int) -> Unit,
+    onSeekFraction: (Float) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalSomniaColors.current
+    val isFa = uiLanguage == StoryLanguage.FA
+    val storyIsRtl = story.language == StoryLanguage.FA
+    val safeTotal = totalSeconds.coerceAtLeast(1)
+    val fraction = (elapsedSeconds.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f)
+    val currentScene = story.sceneAtFraction(fraction)
+    val sceneCount = story.scenes.size.coerceAtLeast(1)
+    val (sceneStartFrac, sceneEndFrac) = story.sceneFractionRange(currentScene.index)
+    val localSceneProgress = if (sceneEndFrac > sceneStartFrac) {
+        ((fraction - sceneStartFrac) / (sceneEndFrac - sceneStartFrac)).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
+    val config = LocalConfiguration.current
+    val artSizeDp = minOf(config.screenWidthDp - 24, (config.screenHeightDp * 0.48f).toInt())
+        .coerceIn(220, 460).dp
+    val fullArtPx = with(LocalDensity.current) { artSizeDp.roundToPx().coerceAtLeast(512) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        val dialogView = LocalView.current
+        DisposableEffect(isPlaying) {
+            dialogView.keepScreenOn = isPlaying
+            onDispose { dialogView.keepScreenOn = false }
+        }
+
+        // Preload all scene images at full-screen resolution on IO so transitions never stutter audio
+        LaunchedEffect(story.id, story.scenes, fullArtPx) {
+            story.scenes.forEach { sc ->
+                val path = sc.localImagePath
+                    ?: if (sc.index == 0) story.illustration.localImagePath else null
+                if (path != null) {
+                    CoverBitmapCache.loadOrGet(path, fullArtPx)
+                }
+            }
+        }
+
+        val textScrollState = rememberScrollState()
+        LaunchedEffect(currentScene.index) {
+            textScrollState.scrollTo(0)
+        }
+        LaunchedEffect(currentScene.index, localSceneProgress, textScrollState.maxValue) {
+            if (textScrollState.maxValue > 0) {
+                val targetScroll = (localSceneProgress * textScrollState.maxValue).toInt()
+                    .coerceIn(0, textScrollState.maxValue)
+                textScrollState.animateScrollTo(targetScroll)
+            }
+        }
+
+        val sceneText = currentScene.excerpt.ifBlank { story.text }.trim()
+        val highlightedText = remember(sceneText, localSceneProgress, colors) {
+            val words = sceneText.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            if (words.isEmpty()) {
+                buildAnnotatedString { append(sceneText) }
+            } else {
+                val activeWordIdx = (localSceneProgress * words.size).toInt().coerceIn(0, words.lastIndex)
+                val highlightStart = (activeWordIdx - 1).coerceAtLeast(0)
+                val highlightEnd = (activeWordIdx + 1).coerceAtMost(words.lastIndex)
+                buildAnnotatedString {
+                    words.forEachIndexed { idx, word ->
+                        if (idx > 0) append(" ")
+                        when {
+                            idx in highlightStart..highlightEnd -> {
+                                withStyle(
+                                    SpanStyle(
+                                        color = colors.accent,
+                                        background = colors.accent.copy(alpha = 0.20f),
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                ) {
+                                    append(word)
+                                }
+                            }
+                            idx < highlightStart -> {
+                                withStyle(
+                                    SpanStyle(color = colors.textPrimary.copy(alpha = 0.88f))
+                                ) {
+                                    append(word)
+                                }
+                            }
+                            else -> {
+                                withStyle(
+                                    SpanStyle(color = colors.textSecondary.copy(alpha = 0.72f))
+                                ) {
+                                    append(word)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = colors.background
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // Top Bar: Story title, scene badge, close button
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = story.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val sceneNumStr = (currentScene.index + 1).toLocalizedDigits(uiLanguage)
+                        val totalScenesStr = sceneCount.toLocalizedDigits(uiLanguage)
+                        Text(
+                            text = if (isFa) "صحنه $sceneNumStr از $totalScenesStr" else "Scene $sceneNumStr of $totalScenesStr",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.accent
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = if (isFa) "بستن" else "Close",
+                            tint = colors.textPrimary
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                // Full-width big picture with automatic smooth crossfade
+                Crossfade(
+                    targetState = currentScene,
+                    animationSpec = tween(durationMillis = 700),
+                    label = "FullScreenSceneCrossfade"
+                ) { sceneToShow ->
+                    StoryIllustrationArtwork(
+                        motif = sceneToShow.motif,
+                        size = artSizeDp,
+                        cornerRadius = 24.dp,
+                        localImagePath = sceneToShow.localImagePath
+                            ?: if (sceneToShow.index == 0) story.illustration.localImagePath else null
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Live highlighted storybook text below the picture
+                CompositionLocalProvider(
+                    LocalLayoutDirection provides if (storyIsRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(colors.surface.copy(alpha = 0.72f))
+                            .border(1.dp, colors.divider, RoundedCornerShape(18.dp))
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                            .verticalScroll(textScrollState)
+                    ) {
+                        Text(
+                            text = highlightedText,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = 19.sp,
+                                lineHeight = 34.sp
+                            ),
+                            textAlign = if (storyIsRtl) TextAlign.Right else TextAlign.Left,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Seek slider + timestamps
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp)
+                    ) {
+                        Slider(
+                            value = fraction,
+                            onValueChange = onSeekFraction,
+                            colors = SliderDefaults.colors(
+                                thumbColor = colors.accent,
+                                activeTrackColor = colors.accent,
+                                inactiveTrackColor = colors.divider
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = formatSeconds(elapsedSeconds, uiLanguage),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                            Text(
+                                text = formatSeconds(safeTotal, uiLanguage),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    // Playback controls: -5s, Play/Pause, +5s
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp)
+                    ) {
+                        IconButton(
+                            onClick = { onSeekBy(-5) },
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(CircleShape)
+                                .background(colors.surface)
+                                .border(1.dp, colors.divider, CircleShape)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Replay5,
+                                contentDescription = if (isFa) "۵ ثانیه قبل" else "Back 5 seconds",
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(CircleShape)
+                                .background(colors.accent)
+                                .clickable(onClick = onPlayPause),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                                contentDescription = if (isPlaying) "Pause" else "Play",
+                                tint = colors.onAccent,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = { onSeekBy(5) },
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(CircleShape)
+                                .background(colors.surface)
+                                .border(1.dp, colors.divider, CircleShape)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Forward5,
+                                contentDescription = if (isFa) "۵ ثانیه بعد" else "Forward 5 seconds",
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

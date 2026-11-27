@@ -281,6 +281,20 @@ data class Story(
     fun audioPathForVoice(voiceId: String): String? =
         audioPathsByVoice[voiceId] ?: audioPathsByVoice.values.firstOrNull()
 
+    fun sceneFractionRange(sceneIndex: Int): Pair<Float, Float> {
+        if (scenes.isEmpty()) return Pair(0f, 1f)
+        val safeIdx = sceneIndex.coerceIn(0, scenes.lastIndex)
+        val weights = scenes.map { it.excerpt.trim().length.coerceAtLeast(24).toFloat() }
+        val totalWeight = weights.sum().coerceAtLeast(1f)
+        var acc = 0f
+        for (i in 0 until safeIdx) {
+            acc += weights[i]
+        }
+        val start = (acc / totalWeight).coerceIn(0f, 1f)
+        val end = ((acc + weights[safeIdx]) / totalWeight).coerceIn(start, 1f)
+        return Pair(start, end)
+    }
+
     fun sceneAtFraction(fraction: Float): StoryScene {
         if (scenes.isEmpty()) {
             return StoryScene(
@@ -292,8 +306,17 @@ data class Story(
             )
         }
         val clamped = fraction.coerceIn(0f, 0.9999f)
-        val idx = (clamped * scenes.size).toInt().coerceIn(0, scenes.lastIndex)
-        return scenes[idx]
+        val weights = scenes.map { it.excerpt.trim().length.coerceAtLeast(24).toFloat() }
+        val totalWeight = weights.sum().coerceAtLeast(1f)
+        val targetWeight = clamped * totalWeight
+        var acc = 0f
+        for (i in scenes.indices) {
+            acc += weights[i]
+            if (targetWeight < acc || i == scenes.lastIndex) {
+                return scenes[i]
+            }
+        }
+        return scenes.last()
     }
 }
 
