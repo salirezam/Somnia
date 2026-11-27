@@ -341,13 +341,140 @@ fun estimateSpokenDurationUnits(text: String): Float {
     var units = 0f
     for (ch in clean) {
         units += when (ch) {
-            '.', '!', '?', '؟', '…', '\n' -> 13f   // Sentence pause (~0.6s in Persian TTS)
-            '،', ',', '؛', ';', ':' -> 5.5f        // Clause pause (~0.25s)
+            '.', '!', '?', '؟', '…', '\n' -> 18f   // Sentence/dialogue pause (~0.75s in Persian TTS)
+            '،', ',', '؛', ';', ':' -> 6.5f        // Clause pause (~0.28s)
             ' ', '\t' -> 0.6f                      // Inter-word breath
             else -> 1.0f                           // Spoken character
         }
     }
     return units.coerceAtLeast(12f)
+}
+
+data class AudioSyncSegment(
+    val startMs: Long,
+    val endMs: Long,
+    val charStart: Int,
+    val charEnd: Int
+)
+
+data class AudioSyncMap(
+    val totalMs: Long,
+    val totalChars: Int,
+    val segments: List<AudioSyncSegment>
+) {
+    fun charOffsetAtMs(elapsedMs: Long): Float {
+        if (segments.isEmpty() || totalMs <= 0L) return 0f
+        val clamped = elapsedMs.coerceIn(0L, totalMs)
+        val seg = segments.firstOrNull { clamped <= it.endMs } ?: segments.last()
+        val segDur = (seg.endMs - seg.startMs).coerceAtLeast(1L)
+        val localFrac = ((clamped - seg.startMs).toFloat() / segDur.toFloat()).coerceIn(0f, 1f)
+        return seg.charStart + localFrac * (seg.charEnd - seg.charStart)
+    }
+
+    fun msForCharOffset(charOffset: Int): Long {
+        if (segments.isEmpty() || totalMs <= 0L) return 0L
+        val clamped = charOffset.coerceIn(0, totalChars)
+        val seg = segments.firstOrNull { clamped <= it.charEnd } ?: segments.last()
+        val segChars = (seg.charEnd - seg.charStart).coerceAtLeast(1)
+        val localFrac = ((clamped - seg.charStart).toFloat() / segChars.toFloat()).coerceIn(0f, 1f)
+        return seg.startMs + (localFrac * (seg.endMs - seg.startMs)).toLong()
+    }
+}
+
+private object AudioSyncCache {
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, AudioSyncMap?>()
+    private val missing = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    fun load(audioPath: String?): AudioSyncMap? {
+        if (audioPath.isNullOrBlank()) return null
+        val syncFile = java.io.File("$audioPath.sync.json")
+        if (!syncFile.exists()) {
+            missing.add(audioPath)
+            return null
+        }
+        val key = "${syncFile.absolutePath}_${syncFile.lastModified()}"
+        cache[key]?.let { return it }
+        return runCatching {
+            val root = org.json.JSONObject(syncFile.readText(Charsets.UTF_8))
+            val totalMs = root.optLong("totalMs", 0L)
+            val totalChars = root.optInt("totalChars", 1)
+            val arr = root.optJSONArray("segments") ?: return null
+            val list = mutableListOf<AudioSyncSegment>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                list.add(
+                    AudioSyncSegment(
+                        startMs = o.optLong("startMs", 0L),
+                        endMs = o.optLong("endMs", 0L),
+                        charStart = o.optInt("charStart", 0),
+                        charEnd = o.optInt("charEnd", 0)
+                    )
+                )
+            }
+            if (list.isEmpty() || totalMs <= 0L) null
+            else AudioSyncMap(totalMs, totalChars, list).also { cache[key] = it }
+        }.getOrNull()
+    }
+}
+
+fun Story.normalizedSceneCharRanges(): List<Pair<Int, Int>> {
+    if (scenes.isEmpty()) return listOf(Pair(0, text.length.coerceAtLeast(1)))
+    val ranges = mutableListOf<Pair<Int, Int>>()
+    var cursor = 0
+    for (sc in scenes) {
+        val cleanLen = sc.excerpt
+            .replace(Regex("[\\u064B-\\u065F\\u0670]"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .length
+            .coerceAtLeast(1)
+        ranges.add(Pair(cursor, cursor + cleanLen))
+        cursor += cleanLen + 1
+    }
+    return ranges
+}
+
+fun Story.syncSceneAndProgress(
+    elapsedSeconds: Int,
+    totalSeconds: Int,
+    audioPath: String?
+): Pair<StoryScene, Float> {
+    val safeTotal = totalSeconds.coerceAtLeast(1)
+    val syncMap = AudioSyncCache.load(audioPath)
+    if (syncMap != null && scenes.isNotEmpty()) {
+        val elapsedMs = (elapsedSeconds.toLong() * 1000L).coerceIn(0L, syncMap.totalMs)
+        val charPos = syncMap.charOffsetAtMs(elapsedMs)
+        val ranges = normalizedSceneCharRanges()
+        val totalRangeChars = ranges.lastOrNull()?.second?.coerceAtLeast(1) ?: 1
+        val scaledPos = charPos * (totalRangeChars.toFloat() / syncMap.totalChars.coerceAtLeast(1).toFloat())
+        for (i in scenes.indices) {
+            val (sStart, sEnd) = ranges[i]
+            if (scaledPos <= sEnd || i == scenes.lastIndex) {
+                val localProg = ((scaledPos - sStart) / (sEnd - sStart).coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                return Pair(scenes[i], localProg)
+            }
+        }
+    }
+    val frac = (elapsedSeconds.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f)
+    val scene = sceneAtFraction(frac)
+    val (sStart, sEnd) = sceneFractionRange(scene.index)
+    val localProg = if (sEnd > sStart) ((frac - sStart) / (sEnd - sStart)).coerceIn(0f, 1f) else 0f
+    return Pair(scene, localProg)
+}
+
+fun Story.seekFractionForScene(sceneIndex: Int, audioPath: String?): Float {
+    if (scenes.isEmpty()) return 0f
+    val safeIdx = sceneIndex.coerceIn(0, scenes.lastIndex)
+    val syncMap = AudioSyncCache.load(audioPath)
+    if (syncMap != null && syncMap.totalMs > 0L) {
+        val ranges = normalizedSceneCharRanges()
+        val totalRangeChars = ranges.lastOrNull()?.second?.coerceAtLeast(1) ?: 1
+        val sceneStartChar = ranges[safeIdx].first
+        val scaledChar = (sceneStartChar.toFloat() * (syncMap.totalChars.toFloat() / totalRangeChars.toFloat())).toInt()
+        val targetMs = syncMap.msForCharOffset(scaledChar)
+        return (targetMs.toFloat() / syncMap.totalMs.toFloat()).coerceIn(0f, 0.99f)
+    }
+    return (sceneFractionRange(safeIdx).first + 0.002f).coerceIn(0f, 0.99f)
 }
 
 fun Int.toLocalizedDigits(lang: StoryLanguage): String {

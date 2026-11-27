@@ -131,6 +131,8 @@ import com.salirezam.somnia.model.VoiceMood
 import com.salirezam.somnia.model.VoiceProfile
 import com.salirezam.somnia.model.estimateSpokenDurationUnits
 import com.salirezam.somnia.model.formatSeconds
+import com.salirezam.somnia.model.seekFractionForScene
+import com.salirezam.somnia.model.syncSceneAndProgress
 import com.salirezam.somnia.model.toLocalizedDigits
 import com.salirezam.somnia.network.SomniaCloudGenerator
 import com.salirezam.somnia.ui.theme.LocalSomniaColors
@@ -161,6 +163,7 @@ fun SomniaApp(
             BackHandler { isFullScreenStorybookOpen = false }
             FullScreenStorybookDialog(
                 story = activeStory,
+                activeAudioPath = activeStory.audioPathForVoice(state.activeVoiceId),
                 uiLanguage = state.uiLanguage,
                 isPlaying = state.isPlaying,
                 elapsedSeconds = state.elapsedSeconds,
@@ -1245,7 +1248,8 @@ private fun NowPlayingSheet(
     val isFa = uiLanguage == StoryLanguage.FA
     val totalSeconds = totalDurationSeconds.coerceAtLeast(1)
     val fraction = (elapsedSeconds.toFloat() / totalSeconds.toFloat()).coerceIn(0f, 1f)
-    val currentScene = story.sceneAtFraction(fraction)
+    val activeAudioPath = story.audioPathForVoice(activeVoiceId)
+    val (currentScene, _) = story.syncSceneAndProgress(elapsedSeconds, totalSeconds, activeAudioPath)
     val sceneCount = story.scenes.size.coerceAtLeast(1)
     val sceneNumStr = (currentScene.index + 1).toLocalizedDigits(uiLanguage)
     val totalScenesStr = sceneCount.toLocalizedDigits(uiLanguage)
@@ -1650,8 +1654,8 @@ private fun NowPlayingSheet(
                                     shape = RoundedCornerShape(12.dp)
                                 )
                                 .clickable {
-                                    val targetFrac = story.sceneFractionRange(scene.index).first + 0.002f
-                                    onSeekFraction(targetFrac.coerceIn(0f, 0.99f))
+                                    val targetFrac = story.seekFractionForScene(scene.index, activeAudioPath)
+                                    onSeekFraction(targetFrac)
                                 }
                         ) {
                             StoryIllustrationArtwork(
@@ -4555,6 +4559,7 @@ private fun CillaMiniConfigBox(
 @Composable
 private fun FullScreenStorybookDialog(
     story: Story,
+    activeAudioPath: String? = null,
     uiLanguage: StoryLanguage,
     isPlaying: Boolean,
     elapsedSeconds: Int,
@@ -4569,14 +4574,8 @@ private fun FullScreenStorybookDialog(
     val storyIsRtl = story.language == StoryLanguage.FA
     val safeTotal = totalSeconds.coerceAtLeast(1)
     val fraction = (elapsedSeconds.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f)
-    val currentScene = story.sceneAtFraction(fraction)
+    val (currentScene, localSceneProgress) = story.syncSceneAndProgress(elapsedSeconds, safeTotal, activeAudioPath)
     val sceneCount = story.scenes.size.coerceAtLeast(1)
-    val (sceneStartFrac, sceneEndFrac) = story.sceneFractionRange(currentScene.index)
-    val localSceneProgress = if (sceneEndFrac > sceneStartFrac) {
-        ((fraction - sceneStartFrac) / (sceneEndFrac - sceneStartFrac)).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
 
     val hostView = LocalView.current
     DisposableEffect(isPlaying) {
@@ -4761,7 +4760,7 @@ private fun FullScreenStorybookDialog(
                     val settled = pagerState.settledPage.coerceIn(0, scenesList.lastIndex)
                     if (settled != lastSyncedSceneIdx && !pagerState.isScrollInProgress) {
                         lastSyncedSceneIdx = settled
-                        val targetFrac = (story.sceneFractionRange(settled).first + 0.002f).coerceIn(0f, 0.99f)
+                        val targetFrac = story.seekFractionForScene(settled, activeAudioPath)
                         onSeekFraction(targetFrac)
                     }
                 }

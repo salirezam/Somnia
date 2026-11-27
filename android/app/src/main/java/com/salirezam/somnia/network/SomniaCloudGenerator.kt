@@ -2063,6 +2063,7 @@ class SomniaCloudGenerator(
 
             // 3. Synthesize chunks with Connection:close, 4 retries + backoff, and automatic half-split fallback
             var chunkFileCounter = 0
+            val segmentTexts = mutableListOf<String>()
             fun synthesizeSegment(segText: String, chunkIdx: Int, totalChunks: Int, depth: Int): Boolean {
                 if (cancelToken?.isCancelled == true) return false
                 var audioId: String? = null
@@ -2090,6 +2091,7 @@ class SomniaCloudGenerator(
                 val fileIdx = chunkFileCounter++
                 val chunkDest = File(destAudioFile.parentFile, "${destAudioFile.nameWithoutExtension}_raavi_$fileIdx.wav").also {
                     tempChunkFiles.add(it)
+                    segmentTexts.add(segText)
                 }
                 var ok = false
                 for (attempt in 1..3) {
@@ -2117,12 +2119,15 @@ class SomniaCloudGenerator(
                 onProgress?.invoke(idx + 1, chunks.size)
             }
 
-            // 4. Merge synthesized WAV segment(s) into destAudioFile
+            // 4. Merge synthesized WAV segment(s) into destAudioFile and write exact .sync.json timestamps
             if (cancelToken?.isCancelled == true || tempChunkFiles.isEmpty()) return false
             val concatOk = concatenateWavFiles(tempChunkFiles, destAudioFile)
             if (!concatOk) {
                 lastRaaviErrorDetail = "Failed to merge ${tempChunkFiles.size} WAV chunks"
                 return false
+            }
+            runCatching {
+                writeWavSyncSidecar(destAudioFile, tempChunkFiles, segmentTexts)
             }
 
             (cancelToken?.isCancelled != true) && destAudioFile.exists() && destAudioFile.length() > 512
@@ -2326,6 +2331,46 @@ class SomniaCloudGenerator(
         }
         if (current.isNotEmpty()) chunks.add(current.toString().trim())
         return chunks
+    }
+
+    private fun readWavDurationMs(wavFile: File): Long {
+        if (!wavFile.exists() || wavFile.length() <= 44) return 0L
+        val bytes = wavFile.readBytes()
+        val dataOff = findWavDataOffset(bytes)
+        if (dataOff < 0 || dataOff + 4 > bytes.size || bytes.size < 36) return 0L
+        val channels = ByteBuffer.wrap(bytes, 22, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt().coerceAtLeast(1)
+        val sampleRate = ByteBuffer.wrap(bytes, 24, 4).order(ByteOrder.LITTLE_ENDIAN).int.coerceAtLeast(8000)
+        val bitsPerSample = ByteBuffer.wrap(bytes, 34, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt().coerceAtLeast(8)
+        val chunkSize = ByteBuffer.wrap(bytes, dataOff, 4).order(ByteOrder.LITTLE_ENDIAN).int
+        val pcmBytes = if (chunkSize in 1..(bytes.size - dataOff - 4)) chunkSize else (bytes.size - dataOff - 4)
+        val bytesPerSec = sampleRate.toLong() * channels.toLong() * (bitsPerSample / 8).coerceAtLeast(1).toLong()
+        return if (bytesPerSec > 0L) (pcmBytes.toLong() * 1000L) / bytesPerSec else 0L
+    }
+
+    private fun writeWavSyncSidecar(destAudioFile: File, chunkFiles: List<File>, segmentTexts: List<String>) {
+        if (chunkFiles.size != segmentTexts.size || chunkFiles.isEmpty()) return
+        val arr = JSONArray()
+        var cursorMs = 0L
+        var charCursor = 0
+        for (i in chunkFiles.indices) {
+            val durMs = readWavDurationMs(chunkFiles[i])
+            val segLen = segmentTexts[i].length
+            val obj = JSONObject().apply {
+                put("startMs", cursorMs)
+                put("endMs", cursorMs + durMs)
+                put("charStart", charCursor)
+                put("charEnd", charCursor + segLen)
+            }
+            arr.put(obj)
+            cursorMs += durMs
+            charCursor += segLen + 1 // +1 for space between segments
+        }
+        val root = JSONObject().apply {
+            put("totalMs", cursorMs)
+            put("totalChars", (charCursor - 1).coerceAtLeast(1))
+            put("segments", arr)
+        }
+        File("${destAudioFile.absolutePath}.sync.json").writeText(root.toString(), Charsets.UTF_8)
     }
 
     private fun concatenateWavFiles(files: List<File>, destFile: File): Boolean {
