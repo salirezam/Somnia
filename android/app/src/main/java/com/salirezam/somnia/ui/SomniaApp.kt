@@ -1845,6 +1845,7 @@ private fun NowPlayingSheet(
                         }
 
                         if (chosenCoverEngine == CoverEngine.CLOUDFLARE_FLUX) {
+                            val cfUriHandler = LocalUriHandler.current
                             Spacer(modifier = Modifier.height(10.dp))
                             OutlinedTextField(
                                 value = cfAccountIdDraft,
@@ -1874,9 +1875,13 @@ private fun NowPlayingSheet(
                                 supportingText = {
                                     Text(
                                         text = if (isFa) {
-                                            "رایگان بدون کارت بانکی (۱۰ هزار واحد روزانه): در dash.cloudflare.com از بخش Workers AI یک API Token بسازید و Account ID را کپی کنید."
+                                            "رایگان بدون کارت بانکی (۱۰ هزار واحد روزانه):\n" +
+                                                "۱. روی دکمه «ساخت توکن» بزنید ← Create Token ← Create Custom Token ← مجوز Account / Workers AI: Edit را اضافه کنید.\n" +
+                                                "۲. از دکمه «مشاهده Account ID» شناسه ۳۲ کاراکتری اکانت را کپی کنید."
                                         } else {
-                                            "Free (10,000 Neurons/day, no card): get Account ID & Workers AI API Token at dash.cloudflare.com."
+                                            "Free (10,000 Neurons/day, no card):\n" +
+                                                "1. Tap Create Token below → Create Token → Create Custom Token → add permission Account / Workers AI: Edit.\n" +
+                                                "2. Tap View Account ID to copy your 32-char Account ID."
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.textSecondary
@@ -1885,6 +1890,28 @@ private fun NowPlayingSheet(
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    QuietPillButton(
+                                        text = if (isFa) "🔑 ساخت توکن" else "🔑 Create Token",
+                                        onClick = {
+                                            cfUriHandler.openUri("https://dash.cloudflare.com/profile/api-tokens")
+                                        }
+                                    )
+                                }
+                                Box(modifier = Modifier.weight(1f)) {
+                                    QuietPillButton(
+                                        text = if (isFa) "🆔 Account ID" else "🆔 Account ID",
+                                        onClick = {
+                                            cfUriHandler.openUri("https://dash.cloudflare.com/?to=/:account/ai/workers-ai")
+                                        }
+                                    )
+                                }
+                            }
                         }
 
                         if (chosenCoverEngine == CoverEngine.GEMINI_IMAGE) {
