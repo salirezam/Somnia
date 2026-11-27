@@ -95,10 +95,12 @@ class SomniaCloudGenerator(
         storyText: String = "",
         geminiApiKey: String = "",
         cloudflareAccountId: String = "",
-        cloudflareApiToken: String = ""
+        cloudflareApiToken: String = "",
+        onProgress: ((completed: Int, total: Int) -> Unit)? = null
     ): Int = withContext(Dispatchers.IO) {
         lastCoverErrorDetail = null
         if (scenes.isEmpty() || destFiles.size < scenes.size) return@withContext 0
+        onProgress?.invoke(0, scenes.size)
         when (engine) {
             CoverEngine.CLOUDFLARE_FLUX -> {
                 tryCloudflareFluxParagraphScenes(
@@ -107,7 +109,8 @@ class SomniaCloudGenerator(
                     baseMotif = baseMotif,
                     destFiles = destFiles.take(scenes.size),
                     accountId = cloudflareAccountId,
-                    apiToken = cloudflareApiToken
+                    apiToken = cloudflareApiToken,
+                    onProgress = onProgress
                 )
             }
             CoverEngine.HF_FLUX_FREE -> {
@@ -116,7 +119,8 @@ class SomniaCloudGenerator(
                     scenes = scenes,
                     baseMotif = baseMotif,
                     destFiles = destFiles.take(scenes.size),
-                    variationSeed = variationSeed
+                    variationSeed = variationSeed,
+                    onProgress = onProgress
                 )
             }
             CoverEngine.GEMINI_IMAGE -> {
@@ -125,7 +129,8 @@ class SomniaCloudGenerator(
                     scenes = scenes,
                     baseMotif = baseMotif,
                     destFiles = destFiles.take(scenes.size),
-                    geminiApiKey = geminiApiKey
+                    geminiApiKey = geminiApiKey,
+                    onProgress = onProgress
                 )
             }
             CoverEngine.SOMNIA_CARTOON -> {
@@ -140,6 +145,7 @@ class SomniaCloudGenerator(
                         destFile = destFiles[idx]
                     )
                     if (ok) count += 1
+                    onProgress?.invoke(idx + 1, scenes.size)
                 }
                 count
             }
@@ -397,7 +403,8 @@ class SomniaCloudGenerator(
         baseMotif: IllustrationMotif,
         destFiles: List<File>,
         accountId: String,
-        apiToken: String
+        apiToken: String,
+        onProgress: ((completed: Int, total: Int) -> Unit)? = null
     ): Int {
         val cleanAcc = accountId.trim()
         val cleanTok = apiToken.trim()
@@ -409,15 +416,20 @@ class SomniaCloudGenerator(
         for (i in scenes.indices) {
             val destFile = destFiles.getOrNull(i) ?: break
             val prompt = describeParagraphVisuals(storyTitle, scenes[i].excerpt, i, scenes.size, baseMotif)
-            val imageBytes = callCloudflareFluxApi(prompt, cleanAcc, cleanTok) ?: continue
-            val bmp = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size) ?: continue
-            try {
-                if (saveBorderlessJpeg(bmp, destFile, isGridPanel = false)) {
-                    saved += 1
+            val imageBytes = callCloudflareFluxApi(prompt, cleanAcc, cleanTok)
+            if (imageBytes != null) {
+                val bmp = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
+                if (bmp != null) {
+                    try {
+                        if (saveBorderlessJpeg(bmp, destFile, isGridPanel = false)) {
+                            saved += 1
+                        }
+                    } finally {
+                        bmp.recycle()
+                    }
                 }
-            } finally {
-                bmp.recycle()
             }
+            onProgress?.invoke(i + 1, scenes.size)
         }
         return saved
     }
@@ -509,7 +521,8 @@ class SomniaCloudGenerator(
         scenes: List<StoryScene>,
         baseMotif: IllustrationMotif,
         destFiles: List<File>,
-        variationSeed: Int
+        variationSeed: Int,
+        onProgress: ((completed: Int, total: Int) -> Unit)? = null
     ): Int {
         var totalSaved = 0
         var offset = 0
@@ -541,6 +554,7 @@ class SomniaCloudGenerator(
                 }
             }
             offset = batchEnd
+            onProgress?.invoke(offset, scenes.size)
         }
         return totalSaved
     }
@@ -715,7 +729,8 @@ class SomniaCloudGenerator(
         scenes: List<StoryScene>,
         baseMotif: IllustrationMotif,
         destFiles: List<File>,
-        geminiApiKey: String
+        geminiApiKey: String,
+        onProgress: ((completed: Int, total: Int) -> Unit)? = null
     ): Int {
         val cleanKey = geminiApiKey.trim()
         if (cleanKey.isEmpty()) {
@@ -752,6 +767,7 @@ class SomniaCloudGenerator(
                 }
             }
             offset = batchEnd
+            onProgress?.invoke(offset, scenes.size)
         }
         return totalSaved
     }
@@ -1303,7 +1319,8 @@ class SomniaCloudGenerator(
         raaviServerUrl: String = DEFAULT_RAAVI_SERVER_URL,
         raaviTimeoutSeconds: Int = DEFAULT_RAAVI_TIMEOUT_SECONDS,
         localCillaEngine: com.salirezam.somnia.local.LocalCillaMiniEngine? = null,
-        cancellationToken: CancellationToken? = null
+        cancellationToken: CancellationToken? = null,
+        onProgress: ((completed: Int, total: Int) -> Unit)? = null
     ): Boolean = withContext(Dispatchers.IO) {
         if (cancellationToken?.isCancelled == true) return@withContext false
         if (engine == VoiceEngine.RAAVI_TTS) {
@@ -1314,7 +1331,8 @@ class SomniaCloudGenerator(
                 isFemaleVoice = isFemaleVoice,
                 serverUrl = raaviServerUrl,
                 timeoutSeconds = raaviTimeoutSeconds,
-                cancelToken = cancellationToken
+                cancelToken = cancellationToken,
+                onProgress = onProgress
             )
         }
         val vocalizedStoryText = if (language == StoryLanguage.FA && !PersianVocalizer.hasDiacritics(storyText)) {
@@ -2001,7 +2019,8 @@ class SomniaCloudGenerator(
         isFemaleVoice: Boolean,
         serverUrl: String,
         timeoutSeconds: Int = DEFAULT_RAAVI_TIMEOUT_SECONDS,
-        cancelToken: CancellationToken? = null
+        cancelToken: CancellationToken? = null,
+        onProgress: ((completed: Int, total: Int) -> Unit)? = null
     ): Boolean {
         var tempWav: File? = null
         val tempChunkFiles = mutableListOf<File>()
@@ -2040,6 +2059,7 @@ class SomniaCloudGenerator(
                 if (chunks.isEmpty()) lastRaaviErrorDetail = "Story text is empty"
                 return false
             }
+            onProgress?.invoke(0, chunks.size)
 
             // 3. Synthesize chunks with Connection:close, 4 retries + backoff, and automatic half-split fallback
             var chunkFileCounter = 0
@@ -2094,6 +2114,7 @@ class SomniaCloudGenerator(
                 if (!synthesizeSegment(chunk, idx + 1, chunks.size, depth = 0)) {
                     return false
                 }
+                onProgress?.invoke(idx + 1, chunks.size)
             }
 
             // 4. Merge synthesized WAV segment(s) into destAudioFile

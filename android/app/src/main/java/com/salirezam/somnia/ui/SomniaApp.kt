@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import com.salirezam.somnia.local.CillaModelStatus
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -69,6 +70,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
@@ -179,38 +181,92 @@ fun SomniaApp(
                 )
 
                 if (state.generatingStoryIds.isNotEmpty()) {
+                    val hostView = LocalView.current
+                    DisposableEffect(Unit) {
+                        hostView.keepScreenOn = true
+                        onDispose { hostView.keepScreenOn = false }
+                    }
                     val activeGenId = state.generatingStoryIds.first()
                     val genStory = state.stories.find { it.id == activeGenId }
                     val genTitle = genStory?.title ?: ""
-                    Row(
+                    val progress = state.generationProgressByStory[activeGenId]
+                    val isCoverGen = progress?.isCover == true
+                    val isFaUi = state.uiLanguage == StoryLanguage.FA
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = 12.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .border(1.dp, colors.accent.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
                             .background(colors.surface)
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
-                        Text(
-                            text = if (state.uiLanguage == StoryLanguage.FA) {
-                                "در حال ساخت صدا برای «$genTitle»..."
-                            } else {
-                                "Generating voice for \"$genTitle\"..."
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.accent,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        TextButton(
-                            onClick = { viewModel.cancelStoryGeneration(activeGenId) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = if (state.uiLanguage == StoryLanguage.FA) "✕ لغو" else "✕ Cancel",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.error
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isCoverGen) {
+                                        if (isFaUi) "در حال ساخت تصاویر برای «$genTitle»..."
+                                        else "Generating illustrations for \"$genTitle\"..."
+                                    } else {
+                                        if (isFaUi) "در حال ساخت صدا برای «$genTitle»..."
+                                        else "Generating voice for \"$genTitle\"..."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.accent
+                                )
+                                if (progress != null && progress.total > 0) {
+                                    val pct = ((progress.completed.toFloat() / progress.total.toFloat()) * 100f)
+                                        .toInt().coerceIn(0, 100)
+                                    val doneStr = progress.completed.toLocalizedDigits(state.uiLanguage)
+                                    val totalStr = progress.total.toLocalizedDigits(state.uiLanguage)
+                                    val pctStr = pct.toLocalizedDigits(state.uiLanguage)
+                                    Text(
+                                        text = if (isCoverGen) {
+                                            if (isFaUi) "تصویر $doneStr از $totalStr ($pctStr٪)"
+                                            else "Image $doneStr / $totalStr ($pctStr%)"
+                                        } else {
+                                            if (isFaUi) "بخش $doneStr از $totalStr ($pctStr٪)"
+                                            else "Chunk $doneStr / $totalStr ($pctStr%)"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            TextButton(
+                                onClick = { viewModel.cancelStoryGeneration(activeGenId) }
+                            ) {
+                                Text(
+                                    text = if (isFaUi) "✕ لغو" else "✕ Cancel",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        if (progress != null && progress.total > 0) {
+                            LinearProgressIndicator(
+                                progress = { (progress.completed.toFloat() / progress.total.toFloat()).coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                                color = colors.accent,
+                                trackColor = colors.divider
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                                color = colors.accent,
+                                trackColor = colors.divider
                             )
                         }
                     }

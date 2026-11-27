@@ -37,6 +37,12 @@ enum class SomniaTab {
     VOICES
 }
 
+data class GenerationProgress(
+    val completed: Int = 0,
+    val total: Int = 0,
+    val isCover: Boolean = false
+)
+
 data class SomniaUiState(
     val uiLanguage: StoryLanguage = StoryLanguage.FA,
     val themeMode: ThemeMode = ThemeMode.DARK,
@@ -66,6 +72,7 @@ data class SomniaUiState(
     val isVocalizingText: Boolean = false,
     val lastGenerationMessage: String? = null,
     val generatingStoryIds: Set<String> = emptySet(),
+    val generationProgressByStory: Map<String, GenerationProgress> = emptyMap(),
     val editingStory: Story? = null,
     val editingVoice: VoiceProfile? = null,
     val isPlayerSheetOpen: Boolean = false,
@@ -813,7 +820,12 @@ class SomniaViewModel : ViewModel() {
                 }
                 _state.update { it.copy(lastGenerationMessage = msg) }
             } finally {
-                _state.update { it.copy(generatingStoryIds = it.generatingStoryIds - storyId) }
+                _state.update {
+                    it.copy(
+                        generatingStoryIds = it.generatingStoryIds - storyId,
+                        generationProgressByStory = it.generationProgressByStory - storyId
+                    )
+                }
             }
         }
     }
@@ -861,7 +873,12 @@ class SomniaViewModel : ViewModel() {
                 _state.update { it.copy(lastGenerationMessage = msg) }
             } finally {
                 activeGenerationJobs.remove(storyId)
-                _state.update { it.copy(generatingStoryIds = it.generatingStoryIds - storyId) }
+                _state.update {
+                    it.copy(
+                        generatingStoryIds = it.generatingStoryIds - storyId,
+                        generationProgressByStory = it.generationProgressByStory - storyId
+                    )
+                }
             }
         }
         activeGenerationJobs[storyId] = Pair(job, cancelToken)
@@ -876,6 +893,7 @@ class SomniaViewModel : ViewModel() {
         _state.update {
             it.copy(
                 generatingStoryIds = it.generatingStoryIds - storyId,
+                generationProgressByStory = it.generationProgressByStory - storyId,
                 lastGenerationMessage = msg
             )
         }
@@ -1208,7 +1226,15 @@ class SomniaViewModel : ViewModel() {
                 raaviServerUrl = _state.value.raaviServerUrl,
                 raaviTimeoutSeconds = _state.value.raaviTimeoutSeconds,
                 localCillaEngine = localCillaEngine,
-                cancellationToken = cancellationToken
+                cancellationToken = cancellationToken,
+                onProgress = { completed, total ->
+                    _state.update { cur ->
+                        cur.copy(
+                            generationProgressByStory = cur.generationProgressByStory +
+                                (storyId to GenerationProgress(completed = completed, total = total, isCover = false))
+                        )
+                    }
+                }
             )
             if (cancellationToken?.isCancelled == true) return false
             if (audioOk) {
@@ -1269,7 +1295,15 @@ class SomniaViewModel : ViewModel() {
             storyText = story.text,
             geminiApiKey = _state.value.geminiApiKey,
             cloudflareAccountId = _state.value.cloudflareAccountId,
-            cloudflareApiToken = _state.value.cloudflareApiToken
+            cloudflareApiToken = _state.value.cloudflareApiToken,
+            onProgress = { completed, total ->
+                _state.update { cur ->
+                    cur.copy(
+                        generationProgressByStory = cur.generationProgressByStory +
+                            (storyId to GenerationProgress(completed = completed, total = total, isCover = true))
+                    )
+                }
+            }
         )
         if (successCount > 0) {
             updateStoryById(storyId) { s ->
