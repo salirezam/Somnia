@@ -301,6 +301,8 @@ fun SomniaApp(
                     selectedVoiceEngine = state.selectedVoiceEngine,
                     selectedCoverEngine = state.selectedCoverEngine,
                     geminiApiKey = state.geminiApiKey,
+                    cloudflareAccountId = state.cloudflareAccountId,
+                    cloudflareApiToken = state.cloudflareApiToken,
                     lastGenerationMessage = state.lastGenerationMessage,
                     onClearGenerationMessage = viewModel::clearGenerationMessage,
                     onClose = { viewModel.openPlayerSheet(false) },
@@ -324,8 +326,8 @@ fun SomniaApp(
                         if (raaviUrl.isNotBlank()) viewModel.setRaaviServerUrl(raaviUrl)
                         viewModel.regenerateStoryVoice(activeStory.id, voiceIds, engine)
                     },
-                    onRegenerateCovers = { engine, apiKey ->
-                        viewModel.regenerateStoryCovers(activeStory.id, engine, apiKey)
+                    onRegenerateCovers = { engine, apiKey, cfAcc, cfTok ->
+                        viewModel.regenerateStoryCovers(activeStory.id, engine, apiKey, cfAcc, cfTok)
                     },
                     onSaveVoiceGeminiId = { voiceId, geminiId ->
                         val v = state.voices.find { it.id == voiceId }
@@ -1112,6 +1114,8 @@ private fun NowPlayingSheet(
     selectedVoiceEngine: VoiceEngine,
     selectedCoverEngine: CoverEngine,
     geminiApiKey: String,
+    cloudflareAccountId: String = "",
+    cloudflareApiToken: String = "",
     raaviServerUrl: String = SomniaCloudGenerator.DEFAULT_RAAVI_SERVER_URL,
     onSaveRaaviServerUrl: (String) -> Unit = {},
     raaviTimeoutSeconds: Int = 300,
@@ -1131,7 +1135,7 @@ private fun NowPlayingSheet(
     onCycleSleepTimer: () -> Unit,
     onSelectVoice: (String) -> Unit,
     onRegenerateVoice: (List<String>, VoiceEngine, String, String) -> Unit,
-    onRegenerateCovers: (CoverEngine, String) -> Unit,
+    onRegenerateCovers: (CoverEngine, String, String, String) -> Unit,
     onVocalizeStoryText: (String, Boolean, VoiceEngine) -> Unit,
     onSaveVoiceGeminiId: (String, String) -> Unit = { _, _ -> },
     canDeleteStory: Boolean,
@@ -1165,6 +1169,12 @@ private fun NowPlayingSheet(
     }
     var apiKeyDraft by remember(geminiApiKey) {
         mutableStateOf(geminiApiKey)
+    }
+    var cfAccountIdDraft by remember(cloudflareAccountId) {
+        mutableStateOf(cloudflareAccountId)
+    }
+    var cfApiTokenDraft by remember(cloudflareApiToken) {
+        mutableStateOf(cloudflareApiToken)
     }
     var raaviUrlDraft by remember(raaviServerUrl) {
         mutableStateOf(raaviServerUrl)
@@ -1776,6 +1786,7 @@ private fun NowPlayingSheet(
                         CoverEngine.entries.forEach { engine ->
                             val isSelected = engine == chosenCoverEngine
                             val engineIcon = when (engine) {
+                                CoverEngine.CLOUDFLARE_FLUX -> Icons.Outlined.AutoAwesome
                                 CoverEngine.HF_FLUX_FREE -> Icons.Outlined.Bolt
                                 CoverEngine.GEMINI_IMAGE -> Icons.Outlined.AutoAwesome
                                 CoverEngine.SOMNIA_CARTOON -> Icons.Outlined.Palette
@@ -1831,6 +1842,49 @@ private fun NowPlayingSheet(
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
+                        }
+
+                        if (chosenCoverEngine == CoverEngine.CLOUDFLARE_FLUX) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = cfAccountIdDraft,
+                                onValueChange = { cfAccountIdDraft = it },
+                                label = {
+                                    Text(
+                                        text = if (isFa) "شناسه اکانت کلودفلر (Account ID)" else "Cloudflare Account ID",
+                                        color = colors.textSecondary
+                                    )
+                                },
+                                placeholder = {
+                                    Text(text = "32-char hex Account ID", color = colors.textSecondary.copy(alpha = 0.6f))
+                                },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = cfApiTokenDraft,
+                                onValueChange = { cfApiTokenDraft = it },
+                                label = {
+                                    Text(
+                                        text = if (isFa) "توکن Workers AI کلودفلر (API Token)" else "Cloudflare Workers AI API Token",
+                                        color = colors.textSecondary
+                                    )
+                                },
+                                supportingText = {
+                                    Text(
+                                        text = if (isFa) {
+                                            "رایگان بدون کارت بانکی (۱۰ هزار واحد روزانه): در dash.cloudflare.com از بخش Workers AI یک API Token بسازید و Account ID را کپی کنید."
+                                        } else {
+                                            "Free (10,000 Neurons/day, no card): get Account ID & Workers AI API Token at dash.cloudflare.com."
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary
+                                    )
+                                },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
 
                         if (chosenCoverEngine == CoverEngine.GEMINI_IMAGE) {
@@ -2093,7 +2147,12 @@ private fun NowPlayingSheet(
                         val chosenIds = voices.map { it.id }.filter { it in selectedRegenVoiceIds }
                         confirmTarget = null
                         when (action) {
-                            RegenerateConfirmTarget.COVERS -> onRegenerateCovers(chosenCoverEngine, apiKeyDraft)
+                            RegenerateConfirmTarget.COVERS -> onRegenerateCovers(
+                        chosenCoverEngine,
+                        apiKeyDraft,
+                        cfAccountIdDraft,
+                        cfApiTokenDraft
+                    )
                             RegenerateConfirmTarget.VOICE -> onRegenerateVoice(chosenIds, chosenVoiceEngine, apiKeyDraft, raaviUrlDraft)
                             RegenerateConfirmTarget.VOCALIZE ->
                                 onVocalizeStoryText(apiKeyDraft, alsoRegenVoiceAfterVocalize, chosenVoiceEngine)
@@ -2185,6 +2244,8 @@ private fun AddStorySheet(
     selectedVoiceEngine: VoiceEngine,
     selectedCoverEngine: CoverEngine,
     geminiApiKey: String,
+    cloudflareAccountId: String = "",
+    cloudflareApiToken: String = "",
     raaviServerUrl: String = SomniaCloudGenerator.DEFAULT_RAAVI_SERVER_URL,
     onSaveRaaviServerUrl: (String) -> Unit = {},
     raaviTimeoutSeconds: Int = 300,

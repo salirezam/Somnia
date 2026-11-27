@@ -82,6 +82,13 @@ enum class CoverEngine(
     val descFa: String,
     val descEn: String
 ) {
+    CLOUDFLARE_FLUX(
+        key = "cloudflare_flux",
+        labelFa = "تصویرساز ابری کلودفلر (Cloudflare FLUX رایگان)",
+        labelEn = "Cloudflare FLUX AI (Free Daily Tier)",
+        descFa = "ساخت ۴ تصویر قصه‌گوی سریع و باکیفیت با FLUX.1-schnell کلودفلر (۱۰ هزار واحد رایگان روزانه)",
+        descEn = "Fast, reliable FLUX.1-schnell storybook art via Cloudflare Workers AI (10k free daily Neurons)"
+    ),
     HF_FLUX_FREE(
         key = "hf_flux_free",
         labelFa = "هوش مصنوعی رایگان FLUX (بدون کلید API)",

@@ -135,6 +135,8 @@ class SomniaStorage(private val context: Context) {
             val raaviUrl = root.optString("raaviServerUrl", "https://raavi-alireza.duckdns.org")
             val raaviTimeout = root.optInt("raaviTimeoutSeconds", 300).coerceIn(10, 3600)
             val cillaBundleUrl = root.optString("cillaModelBundleUrl", "")
+            val cfAccountId = root.optString("cloudflareAccountId", "")
+            val cfApiToken = root.optString("cloudflareApiToken", "")
 
             val defaultState = SomniaUiState()
             defaultState.copy(
@@ -150,7 +152,9 @@ class SomniaStorage(private val context: Context) {
                 geminiApiKey = geminiKey,
                 raaviServerUrl = raaviUrl.ifEmpty { "https://raavi-alireza.duckdns.org" },
                 raaviTimeoutSeconds = raaviTimeout,
-                cillaModelBundleUrl = cillaBundleUrl
+                cillaModelBundleUrl = cillaBundleUrl,
+                cloudflareAccountId = cfAccountId,
+                cloudflareApiToken = cfApiToken
             )
         } catch (_: Exception) {
             null
@@ -170,6 +174,8 @@ class SomniaStorage(private val context: Context) {
                 put("raaviServerUrl", state.raaviServerUrl)
                 put("raaviTimeoutSeconds", state.raaviTimeoutSeconds)
                 put("cillaModelBundleUrl", state.cillaModelBundleUrl)
+                put("cloudflareAccountId", state.cloudflareAccountId)
+                put("cloudflareApiToken", state.cloudflareApiToken)
                 put("voices", encodeVoices(state.voices))
                 put("stories", encodeStories(state.stories))
                 put("playlists", encodePlaylists(state.playlists))

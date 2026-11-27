@@ -473,8 +473,13 @@ class SomniaViewModelTest {
 
     @Test
     fun geminiImageCoverEngineResolutionAndPromptWork() {
+        assertEquals(CoverEngine.CLOUDFLARE_FLUX, CoverEngine.fromKey("cloudflare_flux"))
         assertEquals(CoverEngine.HF_FLUX_FREE, CoverEngine.fromKey("hf_flux_free"))
         assertEquals(CoverEngine.GEMINI_IMAGE, CoverEngine.fromKey("gemini_image"))
+        val vm = SomniaViewModel()
+        vm.setCloudflareCredentials("  acc123  ", "  tok456  ")
+        assertEquals("acc123", vm.state.value.cloudflareAccountId)
+        assertEquals("tok456", vm.state.value.cloudflareApiToken)
         val prompt = com.salirezam.somnia.network.SomniaCloudGenerator.buildGeminiStoryGridPrompt(
             storyTitle = "خرگوش نقره‌ای",
             storyText = "یکی بود یکی نبود، خرگوش کوچکی زیر نور ستاره‌ها به دنبال ماه می‌گشت.",

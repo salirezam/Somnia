@@ -61,6 +61,8 @@ data class SomniaUiState(
     val raaviTimeoutSeconds: Int = 300,
     val cillaModelBundleUrl: String = "",
     val cillaModelStatus: CillaModelStatus = CillaModelStatus(),
+    val cloudflareAccountId: String = "",
+    val cloudflareApiToken: String = "",
     val isVocalizingText: Boolean = false,
     val lastGenerationMessage: String? = null,
     val generatingStoryIds: Set<String> = emptySet(),
@@ -754,11 +756,19 @@ class SomniaViewModel : ViewModel() {
     fun regenerateStoryCovers(
         storyId: String,
         engine: CoverEngine = _state.value.selectedCoverEngine,
-        geminiApiKeyOverride: String = ""
+        geminiApiKeyOverride: String = "",
+        cloudflareAccountIdOverride: String = "",
+        cloudflareApiTokenOverride: String = ""
     ) {
         val somniaStorage = storage ?: return
         if (geminiApiKeyOverride.isNotBlank()) {
             setGeminiApiKey(geminiApiKeyOverride)
+        }
+        if (cloudflareAccountIdOverride.isNotBlank() || cloudflareApiTokenOverride.isNotBlank()) {
+            setCloudflareCredentials(
+                accountId = cloudflareAccountIdOverride.ifBlank { _state.value.cloudflareAccountId },
+                apiToken = cloudflareApiTokenOverride.ifBlank { _state.value.cloudflareApiToken }
+            )
         }
         updateAndPersist {
             it.copy(
@@ -787,6 +797,11 @@ class SomniaViewModel : ViewModel() {
                 } else if (engine == CoverEngine.GEMINI_IMAGE && _state.value.geminiApiKey.isBlank()) {
                     if (isFa) "برای استفاده از تصویرساز Gemini لطفاً کلید API جمینای را وارد کنید."
                     else "Please enter your Gemini API key to use Google Gemini Image."
+                } else if (engine == CoverEngine.CLOUDFLARE_FLUX &&
+                    (_state.value.cloudflareAccountId.isBlank() || _state.value.cloudflareApiToken.isBlank())
+                ) {
+                    if (isFa) "لطفاً Account ID و API Token کلودفلر را وارد کنید."
+                    else "Please enter both your Cloudflare Account ID and Workers AI API Token."
                 } else {
                     if (isFa) {
                         val suffix = if (!detail.isNullOrBlank()) " ($detail)" else ""
@@ -865,6 +880,15 @@ class SomniaViewModel : ViewModel() {
     fun setGeminiApiKey(key: String) {
         val trimmed = key.trim()
         updateAndPersist { it.copy(geminiApiKey = trimmed) }
+    }
+
+    fun setCloudflareCredentials(accountId: String, apiToken: String) {
+        updateAndPersist {
+            it.copy(
+                cloudflareAccountId = accountId.trim(),
+                cloudflareApiToken = apiToken.trim()
+            )
+        }
     }
 
     fun setRaaviServerUrl(url: String) {
@@ -1239,7 +1263,9 @@ class SomniaViewModel : ViewModel() {
             engine = engine,
             storyTitle = story.title,
             storyText = story.text,
-            geminiApiKey = _state.value.geminiApiKey
+            geminiApiKey = _state.value.geminiApiKey,
+            cloudflareAccountId = _state.value.cloudflareAccountId,
+            cloudflareApiToken = _state.value.cloudflareApiToken
         )
         if (successCount > 0) {
             updateStoryById(storyId) { s ->

@@ -89,11 +89,23 @@ class SomniaCloudGenerator(
         engine: CoverEngine = CoverEngine.SOMNIA_CARTOON,
         storyTitle: String = "",
         storyText: String = "",
-        geminiApiKey: String = ""
+        geminiApiKey: String = "",
+        cloudflareAccountId: String = "",
+        cloudflareApiToken: String = ""
     ): Int = withContext(Dispatchers.IO) {
         lastCoverErrorDetail = null
         if (scenes.isEmpty() || destFiles.size < scenes.size) return@withContext 0
         when (engine) {
+            CoverEngine.CLOUDFLARE_FLUX -> {
+                tryCloudflareFluxFourPanelGrid(
+                    storyTitle = storyTitle,
+                    storyText = storyText,
+                    baseMotif = baseMotif,
+                    destFiles = destFiles.take(scenes.size),
+                    accountId = cloudflareAccountId,
+                    apiToken = cloudflareApiToken
+                )
+            }
             CoverEngine.HF_FLUX_FREE -> {
                 tryHfFluxFourPanelGrid(
                     storyTitle = storyTitle,
@@ -145,10 +157,18 @@ class SomniaCloudGenerator(
         sceneIndex: Int = 0,
         totalScenes: Int = 4,
         engine: CoverEngine = CoverEngine.SOMNIA_CARTOON,
-        geminiApiKey: String = ""
+        geminiApiKey: String = "",
+        cloudflareAccountId: String = "",
+        cloudflareApiToken: String = ""
     ): Boolean = withContext(Dispatchers.IO) {
         try {
             when (engine) {
+                CoverEngine.CLOUDFLARE_FLUX -> tryCloudflareFluxSingleCover(
+                    prompt = prompt,
+                    destFile = destFile,
+                    accountId = cloudflareAccountId,
+                    apiToken = cloudflareApiToken
+                )
                 CoverEngine.HF_FLUX_FREE -> tryHfFluxSingleCover(
                     prompt = prompt,
                     destFile = destFile,
@@ -176,6 +196,143 @@ class SomniaCloudGenerator(
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun tryCloudflareFluxFourPanelGrid(
+        storyTitle: String,
+        storyText: String,
+        baseMotif: IllustrationMotif,
+        destFiles: List<File>,
+        accountId: String,
+        apiToken: String
+    ): Int {
+        val cleanAcc = accountId.trim()
+        val cleanTok = apiToken.trim()
+        if (cleanAcc.isEmpty() || cleanTok.isEmpty()) {
+            lastCoverErrorDetail = "Cloudflare Account ID and API Token are required"
+            return 0
+        }
+        val prompt = buildFluxStoryGridPrompt(storyTitle, storyText, baseMotif)
+        val imageBytes = callCloudflareFluxApi(prompt, cleanAcc, cleanTok) ?: return 0
+        val fullBmp = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size) ?: return 0
+        return try {
+            val halfW = (fullBmp.width / 2).coerceAtLeast(1)
+            val halfH = (fullBmp.height / 2).coerceAtLeast(1)
+            val quadrants = listOf(
+                Pair(0, 0),
+                Pair(halfW, 0),
+                Pair(0, halfH),
+                Pair(halfW, halfH)
+            )
+            var saved = 0
+            for (i in destFiles.indices) {
+                if (i >= quadrants.size) break
+                val (x, y) = quadrants[i]
+                val cropW = minOf(halfW, fullBmp.width - x).coerceAtLeast(1)
+                val cropH = minOf(halfH, fullBmp.height - y).coerceAtLeast(1)
+                val panel = Bitmap.createBitmap(fullBmp, x, y, cropW, cropH)
+                try {
+                    FileOutputStream(destFiles[i]).use { out ->
+                        panel.compress(Bitmap.CompressFormat.JPEG, 94, out)
+                        out.flush()
+                    }
+                    if (destFiles[i].exists() && destFiles[i].length() > 1024) {
+                        saved += 1
+                    }
+                } finally {
+                    panel.recycle()
+                }
+            }
+            saved
+        } finally {
+            fullBmp.recycle()
+        }
+    }
+
+    private fun tryCloudflareFluxSingleCover(
+        prompt: String,
+        destFile: File,
+        accountId: String,
+        apiToken: String
+    ): Boolean {
+        val cleanAcc = accountId.trim()
+        val cleanTok = apiToken.trim()
+        if (cleanAcc.isEmpty() || cleanTok.isEmpty()) {
+            lastCoverErrorDetail = "Cloudflare Account ID and API Token are required"
+            return false
+        }
+        val styled = "Enchanting warm children's bedtime storybook illustration, soft Pixar and Studio Ghibli watercolor gouache lighting, cozy twilight atmosphere, strictly no text, no letters: $prompt"
+        val imageBytes = callCloudflareFluxApi(styled, cleanAcc, cleanTok) ?: return false
+        val bmp = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size) ?: return false
+        return try {
+            FileOutputStream(destFile).use { out ->
+                bmp.compress(Bitmap.CompressFormat.JPEG, 94, out)
+                out.flush()
+            }
+            destFile.exists() && destFile.length() > 1024
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    private fun callCloudflareFluxApi(prompt: String, accountId: String, apiToken: String): ByteArray? {
+        try {
+            val endpoint = URL(
+                "https://api.cloudflare.com/client/v4/accounts/${URLEncoder.encode(accountId, "UTF-8")}/ai/run/@cf/black-forest-labs/flux-1-schnell"
+            )
+            val body = JSONObject().apply {
+                put("prompt", prompt)
+                put("steps", 4)
+            }
+            val conn = (endpoint.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 20_000
+                readTimeout = 60_000
+                doOutput = true
+                setRequestProperty("Authorization", "Bearer $apiToken")
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            }
+            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+
+            val code = conn.responseCode
+            val contentType = conn.contentType.orEmpty().lowercase()
+            if (code !in 200..299) {
+                val errText = conn.errorStream?.use {
+                    BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText()
+                }.orEmpty()
+                val parsedErr = runCatching {
+                    JSONObject(errText).optJSONArray("errors")?.optJSONObject(0)?.optString("message")
+                }.getOrNull()
+                lastCoverErrorDetail = "Cloudflare HTTP $code: ${parsedErr ?: errText.take(140)}"
+                return null
+            }
+
+            if (contentType.startsWith("image/")) {
+                val raw = conn.inputStream.use { it.readBytes() }
+                if (raw.size > 1024) {
+                    lastCoverErrorDetail = null
+                    return raw
+                }
+            } else {
+                val respText = conn.inputStream.use {
+                    BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText()
+                }
+                val root = JSONObject(respText)
+                val b64 = root.optJSONObject("result")?.optString("image", "")
+                    ?: root.optString("image", "")
+                if (b64.length > 200) {
+                    val decoded = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                    if (decoded.size > 1024) {
+                        lastCoverErrorDetail = null
+                        return decoded
+                    }
+                }
+                lastCoverErrorDetail = "Cloudflare returned unexpected response"
+            }
+        } catch (e: Exception) {
+            lastCoverErrorDetail = e.localizedMessage ?: e.javaClass.simpleName
+        }
+        return null
     }
 
     private fun tryHfFluxFourPanelGrid(
