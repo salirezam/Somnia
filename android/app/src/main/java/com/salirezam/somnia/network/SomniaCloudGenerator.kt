@@ -237,12 +237,60 @@ class SomniaCloudGenerator(
         }
     }
 
+    private fun discoverGeminiImageModels(apiKey: String): List<String> {
+        return try {
+            val url = URL(
+                "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=${URLEncoder.encode(apiKey, "UTF-8")}"
+            )
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 15_000
+                readTimeout = 20_000
+            }
+            if (conn.responseCode !in 200..299) return emptyList()
+            val text = conn.inputStream.use { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() }
+            val arr = JSONObject(text).optJSONArray("models") ?: return emptyList()
+            val found = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val m = arr.optJSONObject(i) ?: continue
+                val rawName = m.optString("name", "").removePrefix("models/")
+                val methods = m.optJSONArray("supportedGenerationMethods")
+                var supportsGenerateContent = false
+                if (methods != null) {
+                    for (j in 0 until methods.length()) {
+                        if (methods.optString(j) == "generateContent") {
+                            supportsGenerateContent = true
+                            break
+                        }
+                    }
+                }
+                if (supportsGenerateContent && rawName.contains("image", ignoreCase = true)) {
+                    found.add(rawName)
+                }
+            }
+            found.sortedByDescending { name ->
+                var score = 0
+                if (name.contains("3.1")) score += 40
+                else if (name.contains("3.0") || name.contains("3-")) score += 30
+                else if (name.contains("2.5")) score += 20
+                if (name.contains("flash")) score += 10
+                if (!name.contains("exp") && !name.contains("preview")) score += 5
+                score
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     private fun callGeminiImageApi(prompt: String, apiKey: String): ByteArray? {
-        val models = listOf(
-            "gemini-2.5-flash-image",
-            "gemini-2.0-flash-exp-image-generation",
-            "gemini-2.5-flash-image-preview"
+        val discovered = discoverGeminiImageModels(apiKey)
+        val fallbackModels = listOf(
+            "gemini-3.1-flash-image",
+            "gemini-3.1-flash-lite-image",
+            "gemini-3.1-flash-image-preview",
+            "gemini-2.5-flash-image"
         )
+        val models = (discovered + fallbackModels).distinct()
         for (model in models) {
             try {
                 val endpoint = URL(
