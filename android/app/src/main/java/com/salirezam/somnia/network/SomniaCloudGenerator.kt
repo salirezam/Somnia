@@ -81,6 +81,10 @@ class SomniaCloudGenerator(
     var lastCoverErrorDetail: String? = null
         private set
 
+    @Volatile
+    var lastRaaviErrorDetail: String? = null
+        private set
+
     suspend fun generateAllSceneCovers(
         scenes: List<StoryScene>,
         destFiles: List<File>,
@@ -1151,6 +1155,17 @@ class SomniaCloudGenerator(
         cancellationToken: CancellationToken? = null
     ): Boolean = withContext(Dispatchers.IO) {
         if (cancellationToken?.isCancelled == true) return@withContext false
+        if (engine == VoiceEngine.RAAVI_TTS) {
+            return@withContext tryRaaviTts(
+                storyText = storyText,
+                voiceSampleFile = voiceSampleFile,
+                destAudioFile = destAudioFile,
+                isFemaleVoice = isFemaleVoice,
+                serverUrl = raaviServerUrl,
+                timeoutSeconds = raaviTimeoutSeconds,
+                cancelToken = cancellationToken
+            )
+        }
         val vocalizedStoryText = if (language == StoryLanguage.FA && !PersianVocalizer.hasDiacritics(storyText)) {
             PersianVocalizer.vocalizePersianText(storyText, geminiApiKey)
         } else {
@@ -1163,15 +1178,7 @@ class SomniaCloudGenerator(
         }
 
         when (engine) {
-            VoiceEngine.RAAVI_TTS -> tryRaaviTts(
-                storyText = vocalizedStoryText,
-                voiceSampleFile = voiceSampleFile,
-                destAudioFile = destAudioFile,
-                isFemaleVoice = isFemaleVoice,
-                serverUrl = raaviServerUrl,
-                timeoutSeconds = raaviTimeoutSeconds,
-                cancelToken = cancellationToken
-            )
+            VoiceEngine.RAAVI_TTS -> false
 
             VoiceEngine.CILLA_MINI_LOCAL -> {
                 var tempWav: File? = null
@@ -1847,10 +1854,14 @@ class SomniaCloudGenerator(
     ): Boolean {
         var tempWav: File? = null
         val tempChunkFiles = mutableListOf<File>()
+        lastRaaviErrorDetail = null
         return try {
             if (cancelToken?.isCancelled == true) return false
             val baseUrl = normalizeRaaviUrl(serverUrl)
-            if (baseUrl.isBlank()) return false
+            if (baseUrl.isBlank()) {
+                lastRaaviErrorDetail = "Raavi server URL is empty"
+                return false
+            }
 
             // 1. Determine voice: upload sample if present, or fallback to builtin voice
             var chosenVoice = if (isFemaleVoice) "female_narration.wav" else "male_hello.wav"
@@ -1865,14 +1876,19 @@ class SomniaCloudGenerator(
                 }
             }
 
-            // 2. Split story into smaller chunks (<= 220 chars) so every request finishes well under Cloudflare's 100s proxy timeout
-            val chunks = splitTextIntoChunks(storyText, maxChars = 220)
-            if (chunks.isEmpty() || cancelToken?.isCancelled == true) return false
+            // 2. Split story into short chunks (<= 100 chars) so every request finishes
+            // well under Cloudflare Quick Tunnel's 100-second proxy timeout (~15-45s per chunk on CPU).
+            val chunks = splitTextIntoChunks(storyText, maxChars = 100)
+            if (chunks.isEmpty() || cancelToken?.isCancelled == true) {
+                if (chunks.isEmpty()) lastRaaviErrorDetail = "Story text is empty"
+                return false
+            }
 
             // 3. Synthesize chunks
             for ((idx, chunk) in chunks.withIndex()) {
                 if (cancelToken?.isCancelled == true) return false
-                val audioId = requestRaaviTts(chunk, chosenVoice, baseUrl, timeoutSeconds, cancelToken) ?: return false
+                val audioId = requestRaaviTts(chunk, chosenVoice, baseUrl, timeoutSeconds, cancelToken, idx + 1, chunks.size)
+                    ?: return false
                 if (cancelToken?.isCancelled == true) return false
 
                 val chunkDest = if (chunks.size == 1) {
@@ -1882,8 +1898,11 @@ class SomniaCloudGenerator(
                         tempChunkFiles.add(it)
                     }
                 }
-                val ok = downloadRaaviAudio(audioId, chunkDest, baseUrl, timeoutSeconds, cancelToken)
+                val ok = downloadRaaviAudio(audioId, chunkDest, baseUrl, timeoutSeconds, cancelToken, idx + 1, chunks.size)
                 if (!ok || cancelToken?.isCancelled == true || !chunkDest.exists() || chunkDest.length() <= 512) {
+                    if (lastRaaviErrorDetail == null && cancelToken?.isCancelled != true) {
+                        lastRaaviErrorDetail = "Audio chunk ${idx + 1}/${chunks.size} empty or invalid"
+                    }
                     return false
                 }
             }
@@ -1892,11 +1911,17 @@ class SomniaCloudGenerator(
             if (chunks.size > 1) {
                 if (cancelToken?.isCancelled == true) return false
                 val concatOk = concatenateWavFiles(tempChunkFiles, destAudioFile)
-                if (!concatOk) return false
+                if (!concatOk) {
+                    lastRaaviErrorDetail = "Failed to merge ${chunks.size} WAV chunks"
+                    return false
+                }
             }
 
             (cancelToken?.isCancelled != true) && destAudioFile.exists() && destAudioFile.length() > 512
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (lastRaaviErrorDetail == null) {
+                lastRaaviErrorDetail = "${e.javaClass.simpleName}: ${e.message ?: "unknown error"}"
+            }
             false
         } finally {
             tempWav?.delete()
@@ -1935,11 +1960,17 @@ class SomniaCloudGenerator(
                 out.write("\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8))
                 out.flush()
             }
-            if (cancelToken?.isCancelled == true || conn.responseCode !in 200..299) return null
+            val code = conn.responseCode
+            if (cancelToken?.isCancelled == true) return null
+            if (code !in 200..299) {
+                lastRaaviErrorDetail = "Voice upload HTTP $code"
+                return null
+            }
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             val json = JSONObject(body)
             json.optString("id", "").ifEmpty { null }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            lastRaaviErrorDetail = "Voice upload error: ${e.javaClass.simpleName}: ${e.message ?: ""}".trim()
             null
         } finally {
             cancelToken?.unregisterConnection(conn)
@@ -1951,7 +1982,9 @@ class SomniaCloudGenerator(
         voice: String,
         baseUrl: String,
         timeoutSeconds: Int = DEFAULT_RAAVI_TIMEOUT_SECONDS,
-        cancelToken: CancellationToken? = null
+        cancelToken: CancellationToken? = null,
+        chunkIndex: Int = 1,
+        totalChunks: Int = 1
     ): String? {
         if (cancelToken?.isCancelled == true) return null
         val url = URL("$baseUrl/api/tts")
@@ -1976,11 +2009,24 @@ class SomniaCloudGenerator(
                 out.write(payload.toString().toByteArray(Charsets.UTF_8))
                 out.flush()
             }
-            if (cancelToken?.isCancelled == true || conn.responseCode !in 200..299) return null
+            val code = conn.responseCode
+            if (cancelToken?.isCancelled == true) return null
+            if (code !in 200..299) {
+                val errSnippet = runCatching {
+                    conn.errorStream?.bufferedReader()?.use { it.readText() }?.take(120)
+                }.getOrNull().orEmpty().replace("\n", " ").trim()
+                lastRaaviErrorDetail = "TTS chunk $chunkIndex/$totalChunks HTTP $code" +
+                    if (errSnippet.isNotEmpty()) " ($errSnippet)" else ""
+                return null
+            }
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             val json = JSONObject(body)
-            json.optString("id", "").ifEmpty { null }
-        } catch (_: Exception) {
+            json.optString("id", "").ifEmpty {
+                lastRaaviErrorDetail = "TTS chunk $chunkIndex/$totalChunks missing audio id"
+                null
+            }
+        } catch (e: Exception) {
+            lastRaaviErrorDetail = "TTS chunk $chunkIndex/$totalChunks: ${e.javaClass.simpleName}: ${e.message ?: ""}".trim()
             null
         } finally {
             cancelToken?.unregisterConnection(conn)
@@ -1992,7 +2038,9 @@ class SomniaCloudGenerator(
         destFile: File,
         baseUrl: String,
         timeoutSeconds: Int = DEFAULT_RAAVI_TIMEOUT_SECONDS,
-        cancelToken: CancellationToken? = null
+        cancelToken: CancellationToken? = null,
+        chunkIndex: Int = 1,
+        totalChunks: Int = 1
     ): Boolean {
         if (cancelToken?.isCancelled == true) return false
         val url = URL("$baseUrl/api/audio/$audioId")
@@ -2004,12 +2052,18 @@ class SomniaCloudGenerator(
         }
         cancelToken?.registerConnection(conn)
         return try {
-            if (cancelToken?.isCancelled == true || conn.responseCode !in 200..299) return false
+            val code = conn.responseCode
+            if (cancelToken?.isCancelled == true) return false
+            if (code !in 200..299) {
+                lastRaaviErrorDetail = "Download chunk $chunkIndex/$totalChunks HTTP $code"
+                return false
+            }
             conn.inputStream.use { input ->
                 destFile.outputStream().use { output -> input.copyTo(output) }
             }
             (cancelToken?.isCancelled != true) && destFile.exists() && destFile.length() > 512
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            lastRaaviErrorDetail = "Download chunk $chunkIndex/$totalChunks: ${e.javaClass.simpleName}: ${e.message ?: ""}".trim()
             false
         } finally {
             cancelToken?.unregisterConnection(conn)
@@ -2019,11 +2073,39 @@ class SomniaCloudGenerator(
     internal fun splitTextIntoChunks(text: String, maxChars: Int = 650): List<String> {
         val clean = text.trim()
         if (clean.length <= maxChars) return listOf(clean)
-        val sentences = clean.split(Regex("(?<=[.!?؟…\\n])\\s+")).filter { it.isNotBlank() }
-        if (sentences.isEmpty()) return listOf(clean)
+        val rawSentences = clean.split(Regex("(?<=[.!?؟…\\n])\\s+")).filter { it.isNotBlank() }
+        if (rawSentences.isEmpty()) return listOf(clean)
+
+        // Break any single long sentence on clause punctuation or word boundaries so no chunk exceeds maxChars
+        val units = mutableListOf<String>()
+        for (sentence in rawSentences) {
+            if (sentence.length <= maxChars) {
+                units.add(sentence.trim())
+            } else {
+                val clauses = sentence.split(Regex("(?<=[،؛,:])\\s+")).filter { it.isNotBlank() }
+                for (clause in clauses) {
+                    if (clause.length <= maxChars) {
+                        units.add(clause.trim())
+                    } else {
+                        val words = clause.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+                        val part = StringBuilder()
+                        for (w in words) {
+                            if (part.isNotEmpty() && part.length + w.length + 1 > maxChars) {
+                                units.add(part.toString().trim())
+                                part.clear()
+                            }
+                            if (part.isNotEmpty()) part.append(" ")
+                            part.append(w)
+                        }
+                        if (part.isNotEmpty()) units.add(part.toString().trim())
+                    }
+                }
+            }
+        }
+
         val chunks = mutableListOf<String>()
         val current = StringBuilder()
-        for (s in sentences) {
+        for (s in units) {
             if (current.isNotEmpty() && current.length + s.length + 1 > maxChars) {
                 chunks.add(current.toString().trim())
                 current.clear()

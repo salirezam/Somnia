@@ -847,9 +847,13 @@ class SomniaViewModel : ViewModel() {
                 if (cancelToken.isCancelled) return@launch
                 val isFa = _state.value.uiLanguage == StoryLanguage.FA
                 val engineName = engine.displayName(_state.value.uiLanguage)
+                val detail = if (engine == VoiceEngine.RAAVI_TTS) cloudGenerator.lastRaaviErrorDetail else null
                 val msg = if (ok) {
                     if (isFa) "صدای قصه با موتور «$engineName» ساخته شد."
                     else "Story audio generated with \"$engineName\"."
+                } else if (!detail.isNullOrBlank()) {
+                    if (isFa) "خطای «$engineName»: $detail"
+                    else "\"$engineName\" failed: $detail"
                 } else {
                     if (isFa) "موتور «$engineName» پاسخ نداد (احتمالاً محدودیت GPU ابری)؛ موتور دیگری را امتحان کنید."
                     else "Engine \"$engineName\" did not respond (cloud quota/network); please try another engine."
