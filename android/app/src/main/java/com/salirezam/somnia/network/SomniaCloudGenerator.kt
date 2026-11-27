@@ -1173,12 +1173,26 @@ class SomniaCloudGenerator(
                 cancelToken = cancellationToken
             )
 
-            VoiceEngine.CILLA_MINI_LOCAL -> localCillaEngine?.synthesizeStory(
-                storyText = storyText,
-                voiceSampleFile = voiceSampleFile,
-                destAudioFile = destAudioFile,
-                cancellationToken = cancellationToken
-            ) ?: false
+            VoiceEngine.CILLA_MINI_LOCAL -> {
+                var tempWav: File? = null
+                try {
+                    val preparedVoice = if (voiceSampleFile != null && voiceSampleFile.exists() && voiceSampleFile.length() > 512) {
+                        ensureWavFormat(voiceSampleFile).also {
+                            if (it != voiceSampleFile) tempWav = it
+                        }
+                    } else {
+                        null
+                    }
+                    localCillaEngine?.synthesizeStory(
+                        storyText = storyText,
+                        voiceSampleFile = preparedVoice,
+                        destAudioFile = destAudioFile,
+                        cancellationToken = cancellationToken
+                    ) ?: false
+                } finally {
+                    runCatching { tempWav?.delete() }
+                }
+            }
 
             VoiceEngine.OMNIVOICE -> tryOmniVoiceCloud(
                 storyText = vocalizedStoryText,

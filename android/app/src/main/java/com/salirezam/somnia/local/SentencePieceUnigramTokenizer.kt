@@ -111,15 +111,44 @@ class SentencePieceUnigramTokenizer(
     }
 
     companion object {
-        private val DIACRITICS_REGEX = Regex("[\\u064B-\\u065F\\u0670\\u0640]")
+        private val DIACRITICS_REGEX = Regex("[\\u064B-\\u065F\\u0670\\u06D6-\\u06ED\\u0640]")
+        private val INVISIBLES_REGEX = Regex("[\\u200B\\u200D\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF\\u00AD]")
+        private const val ALLOWED_CHARS =
+            "آابپتثجچحخدذرزژسشصضطظعغفقکگلمنوهیئ\u200C.،؛؟!: "
 
+        /**
+         * Matches mehdi-hf/cilla-mini's normalize_fa.py:
+         * folds Arabic variants onto Persian letters, strips diacritics/controls (keeping ZWNJ),
+         * maps punctuation to Persian forms, and removes stray non-Persian characters that would become <unk>.
+         */
         fun normalizePersianForCilla(text: String): String {
-            return text
-                .replace(DIACRITICS_REGEX, "") // Cilla-Mini SentencePiece vocab has no vowel diacritics
-                .replace('\u064A', '\u06CC')   // Arabic Yeh -> Persian Yeh (ی)
-                .replace('\u0643', '\u06A9')   // Arabic Kaf -> Persian Kaf (ک)
-                .replace('\u0629', '\u0647')   // Teh Marbuta -> Heh
-                .replace('\u00A0', ' ')
+            val sb = StringBuilder(text.length)
+            val cleaned = text
+                .replace(DIACRITICS_REGEX, "")
+                .replace(INVISIBLES_REGEX, "")
+                .replace("…", ".")
+            for (ch in cleaned) {
+                val mapped = when (ch) {
+                    '\u064A', '\u0649', '\u06CD', '\u06D0' -> 'ی'
+                    '\u0643', '\u06AA' -> 'ک'
+                    '\u0629', '\u06C0', '\u06C2', '\u06C3' -> 'ه'
+                    '\u0623', '\u0625', '\u0671', '\u0672', '\u0673' -> 'ا'
+                    '\u0624' -> 'و'
+                    '\u0621' -> null // bare hamza
+                    ',' -> '،'
+                    '?' -> '؟'
+                    ';' -> '؛'
+                    '\u00A0', '\n', '\r', '\t', '»', '«', '“', '”', '‘', '’', '"', '\'', '`',
+                    '(', ')', '[', ']', '{', '}', '–', '—', '−', '-', '‐', '/', '\\', '*', '_', '|' -> ' '
+                    else -> ch
+                }
+                if (mapped != null && mapped in ALLOWED_CHARS) {
+                    sb.append(mapped)
+                }
+            }
+            return sb.toString()
+                .replace(Regex(" \\u200C|\\u200C "), " ")
+                .replace(Regex("\\u200C+"), "\u200C")
                 .replace(Regex("\\s+"), " ")
                 .trim()
         }

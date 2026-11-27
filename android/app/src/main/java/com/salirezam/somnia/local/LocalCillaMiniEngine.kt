@@ -254,7 +254,7 @@ class LocalCillaMiniEngine(
 
     private fun encodeOrLoadVoiceConditioning(env: OrtEnvironment, voiceFile: File): FloatTensorData? {
         voiceCacheDir.mkdirs()
-        val cacheKey = "${voiceFile.nameWithoutExtension}_${voiceFile.lastModified()}_${voiceFile.length()}.bin"
+        val cacheKey = "v2_${voiceFile.nameWithoutExtension}_${voiceFile.lastModified()}_${voiceFile.length()}.bin"
         val cacheFile = File(voiceCacheDir, cacheKey)
 
         // Load from cache if available
@@ -272,15 +272,53 @@ class LocalCillaMiniEngine(
 
         // Encode raw 24kHz mono WAV with mimi_encoder.onnx at exact exported window (encoderSamples = 5.12s)
         val encSess = mimiEncoderSession ?: return null
-        val maxSec = ((config.encoderSamples / config.sampleRate) + 1).coerceAtLeast(6)
-        val samples = readWavAsMono24kFloat(voiceFile, targetRate = config.sampleRate, maxSeconds = maxSec)
+        val rawSamples = readWavAsMono24kFloat(voiceFile, targetRate = config.sampleRate, maxSeconds = 15)
             ?: return null
-        if (samples.isEmpty()) return null
+        if (rawSamples.isEmpty()) return null
 
+        // 1. Trim leading silence so the 5.12s window captures actual speech (keep 80ms lead-in)
+        var startIdx = 0
+        val winSize = (config.sampleRate * 0.02f).toInt().coerceAtLeast(1)
+        var i = 0
+        while (i + winSize < rawSamples.size) {
+            var peak = 0f
+            for (j in i until (i + winSize)) {
+                val a = kotlin.math.abs(rawSamples[j])
+                if (a > peak) peak = a
+            }
+            if (peak > 0.02f) {
+                startIdx = (i - (config.sampleRate * 0.08f).toInt()).coerceAtLeast(0)
+                break
+            }
+            i += winSize
+        }
+
+        // 2. Copy up to (encoderSamples - 150ms trailing pause) and RMS-normalize to ~0.12
         val targetLen = config.encoderSamples
+        val trailingPause = (config.sampleRate * 0.15f).toInt()
+        val usableLen = (targetLen - trailingPause).coerceAtLeast(config.frameSize)
+        val available = (rawSamples.size - startIdx).coerceAtLeast(0)
+        val copyLen = minOf(available, usableLen)
         val padded = FloatArray(targetLen)
-        val copyLen = minOf(samples.size, targetLen)
-        System.arraycopy(samples, 0, padded, 0, copyLen)
+        var sumSq = 0.0
+        for (k in 0 until copyLen) {
+            val s = rawSamples[startIdx + k]
+            padded[k] = s
+            sumSq += (s * s).toDouble()
+        }
+        val rms = sqrt(sumSq / copyLen.coerceAtLeast(1)).toFloat()
+        if (rms > 0.002f) {
+            val gain = (0.12f / rms).coerceIn(0.25f, 8.0f)
+            for (k in 0 until copyLen) {
+                padded[k] = (padded[k] * gain).coerceIn(-0.95f, 0.95f)
+            }
+        }
+        // Smooth 30ms fade-out into trailing pause (matching pocket-tts end_on_pause)
+        val fadeOut = minOf((config.sampleRate * 0.03f).toInt(), copyLen)
+        for (k in 0 until fadeOut) {
+            val idx = copyLen - fadeOut + k
+            padded[idx] *= 1f - (k.toFloat() / fadeOut.toFloat())
+        }
 
         val inputName = encSess.inputNames.first()
         val audioTensor = OnnxTensor.createTensor(
@@ -769,7 +807,9 @@ class LocalCillaMiniEngine(
             if (current.isNotEmpty()) {
                 chunks.add(current.toString().trim())
             }
-            return chunks
+            return chunks.map { ch ->
+                if (ch.endsWith(".") || ch.endsWith("؟") || ch.endsWith("!")) ch else "$ch."
+            }
         }
 
         fun readWavAsMono24kFloat(wavFile: File, targetRate: Int = 24000, maxSeconds: Int = 15): FloatArray? {
