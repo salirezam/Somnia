@@ -3894,6 +3894,7 @@ private fun RaaviServerConfigBox(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalSomniaColors.current
+    val uriHandler = LocalUriHandler.current
     val isFa = uiLanguage == StoryLanguage.FA
     var isExpanded by remember { mutableStateOf(false) }
     var isTesting by remember { mutableStateOf(false) }
@@ -4117,7 +4118,7 @@ private fun RaaviServerConfigBox(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (isFa) "🎙️ درباره سرور اختصاصی راوی (Raavi TTS)" else "🎙️ About Raavi Persian TTS Server",
+                    text = if (isFa) "🚀 راهنمای راه‌اندازی سرور رایگان راوی در Google Colab" else "🚀 Free Raavi GPU Setup (Google Colab)",
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.accent
                 )
@@ -4132,20 +4133,45 @@ private fun RaaviServerConfigBox(
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = if (isFa) {
-                        "• این گزینه به سرور اختصاصی شما (raavi-tts) متصل می‌شود.\n" +
-                        "• در صورتی که سرور را روی دامنه‌ای مانند https://raavi-alireza.duckdns.org/ یا آی‌پی شخصی مستقر کرده‌اید، می‌توانید آدرس آن را در کادر بالا تغییر دهید.\n" +
-                        "• قابلیت شبیه‌سازی صدا (Zero-Shot Voice Cloning): فایل صوتی صدای شما به این سرور ارسال شده و قصه شب با جنس صدای ضبط‌شده شما تولید می‌شود.\n" +
-                        "• در صورت عدم وجود نمونه صدا، از گوینده‌های پیش‌فرض فارسی سرور استفاده می‌شود.\n" +
-                        "• قصه‌های طولانی به طور خودکار به قطعات بهینه تقسیم و در یک فایل صوتی پیوسته تجمیع می‌شوند."
+                        "مراحل اجرای سریع روی GPU رایگان Google Colab:\n" +
+                        "۱. روی دکمه زیر بزنید تا نوت‌بوک راوی در Google Colab باز شود.\n" +
+                        "۲. در منوی بالا مسیر Runtime ← Change runtime type ← T4 GPU را انتخاب و Save کنید.\n" +
+                        "۳. از منوی بالا Runtime ← Run all را بزنید (بار اول حدود ۲ دقیقه طول می‌کشد).\n" +
+                        "۴. لینک https://....trycloudflare.com چاپ‌شده را کپی کرده و در کادر آدرس سرور بالا قرار دهید.\n" +
+                        "۵. صدای قصه را بسازید — پس از ساخت، فایل صوتی برای همیشه در گوشی ذخیره می‌شود و دیگر نیازی به باز بودن Colab نیست."
                     } else {
-                        "• Connects directly to your self-hosted Raavi Persian TTS server (raavi-tts).\n" +
-                        "• Enter your custom DuckDNS domain (e.g. https://raavi-alireza.duckdns.org/) or local IP in the field above.\n" +
-                        "• Zero-Shot Voice Cloning: Your recorded sample audio is uploaded to clone your voice dynamically for Persian bedtime stories.\n" +
-                        "• Automatic Smart Chunking: Long stories are split at punctuation marks and concatenated seamlessly into WAV audio."
+                        "Quick steps to run Raavi on a free Google Colab T4 GPU:\n" +
+                        "1. Tap the button below to open the Raavi notebook in Google Colab.\n" +
+                        "2. Select Runtime → Change runtime type → T4 GPU → Save.\n" +
+                        "3. Click Runtime → Run all (~2 minutes the first time).\n" +
+                        "4. Copy the printed https://....trycloudflare.com URL and paste it into the Raavi Private Server URL field above.\n" +
+                        "5. Generate your story voice — once generated, Somnia saves the audio permanently on your phone so you don't need Colab again until you add new stories."
                     },
                     style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp),
                     color = colors.textSecondary
                 )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(colors.accent)
+                        .clickable {
+                            runCatching {
+                                uriHandler.openUri("https://colab.research.google.com/github/salirezam/Somnia/blob/main/tools/raavi_colab.ipynb")
+                            }
+                        }
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isFa) "🔗 باز کردن نوت‌بوک راوی در Google Colab" else "🔗 Open Raavi GPU Notebook in Google Colab",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onAccent
+                    )
+                }
             }
         }
     }
