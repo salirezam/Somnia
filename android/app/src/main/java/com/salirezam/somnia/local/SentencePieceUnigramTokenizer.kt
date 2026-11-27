@@ -15,6 +15,18 @@ class SentencePieceUnigramTokenizer(
     private val bosId: Int = 1,
     private val eosId: Int = 2
 ) {
+    private val isBpeVocab: Boolean = run {
+        // SentencePiece BPE stores merge priorities as 0.0, -1.0, -2.0, ...
+        pieceToScore.values.count { it <= -50f } > 10
+    }
+
+    private val userDefinedPieces: Set<String> = pieceToId.entries
+        .filter { (piece, id) ->
+            id >= 3 && (pieceToScore[piece] == 0f) && piece != "\u2581ا"
+        }
+        .map { it.key }
+        .toSet()
+
     private val maxPieceLength: Int = pieceToId.keys.maxOfOrNull { it.length }?.coerceAtLeast(1) ?: 1
 
     fun encode(rawText: String, addBos: Boolean = false, addEos: Boolean = false): LongArray {
@@ -26,11 +38,55 @@ class SentencePieceUnigramTokenizer(
             return empty.toLongArray()
         }
 
-        // SentencePiece replaces spaces with '▁' (\u2581) and prefixes with '▁'
-        val spInput = "\u2581" + normalized.replace(' ', '\u2581')
+        // SentencePiece NFKC normalizer turns ZWNJ (\u200C) and spaces into '▁' (\u2581)
+        val spInput = "\u2581" + normalized.replace('\u200C', ' ').replace(Regex("\\s+"), " ").replace(' ', '\u2581')
         val ids = mutableListOf<Long>()
         if (addBos && bosId >= 0) ids.add(bosId.toLong())
 
+        if (isBpeVocab) {
+            encodeBpe(spInput, ids)
+        } else {
+            encodeUnigram(spInput, ids)
+        }
+
+        if (addEos && eosId >= 0) ids.add(eosId.toLong())
+        return ids.toLongArray()
+    }
+
+    private fun encodeBpe(spInput: String, ids: MutableList<Long>) {
+        val syms = ArrayList<String>(spInput.length)
+        for (ch in spInput) {
+            syms.add(ch.toString())
+        }
+        while (syms.size >= 2) {
+            var bestScore = Float.NEGATIVE_INFINITY
+            var bestIdx = -1
+            for (i in 0 until syms.size - 1) {
+                val a = syms[i]
+                val b = syms[i + 1]
+                if (a in userDefinedPieces || b in userDefinedPieces) continue
+                val merged = a + b
+                val sc = pieceToScore[merged]
+                if (sc != null && sc > bestScore) {
+                    bestScore = sc
+                    bestIdx = i
+                }
+            }
+            if (bestIdx < 0) break
+            syms[bestIdx] = syms[bestIdx] + syms[bestIdx + 1]
+            syms.removeAt(bestIdx + 1)
+        }
+        for (sym in syms) {
+            val id = pieceToId[sym]
+            if (id != null) {
+                ids.add(id.toLong())
+            } else if (unkId >= 0) {
+                ids.add(unkId.toLong())
+            }
+        }
+    }
+
+    private fun encodeUnigram(spInput: String, ids: MutableList<Long>) {
         // Viterbi dynamic programming for maximum-likelihood Unigram segmentation
         val n = spInput.length
         val bestScore = FloatArray(n + 1) { Float.NEGATIVE_INFINITY }
@@ -58,18 +114,16 @@ class SentencePieceUnigramTokenizer(
                 }
             }
 
-            // Fallback: advance by one character with a penalty so decoding never stalls
             if (!matchedAny || bestScore[i + 1] == Float.NEGATIVE_INFINITY) {
                 val fallbackScore = base - 25f
                 if (fallbackScore > bestScore[i + 1]) {
                     bestScore[i + 1] = fallbackScore
                     backPtr[i + 1] = i
-                    chosenId[i + 1] = -2 // sentinel for byte-fallback / unk
+                    chosenId[i + 1] = -2
                 }
             }
         }
 
-        // Backtrack tokens
         val reversedTokens = mutableListOf<Pair<Int, String>>()
         var cur = n
         while (cur > 0) {
@@ -84,7 +138,6 @@ class SentencePieceUnigramTokenizer(
             if (tokId >= 0) {
                 ids.add(tokId.toLong())
             } else {
-                // Attempt SentencePiece <0xXX> byte-fallback pieces
                 val utf8 = textPiece.toByteArray(Charsets.UTF_8)
                 var allBytesMapped = true
                 val byteIds = ArrayList<Long>(utf8.size)
@@ -105,9 +158,6 @@ class SentencePieceUnigramTokenizer(
                 }
             }
         }
-
-        if (addEos && eosId >= 0) ids.add(eosId.toLong())
-        return ids.toLongArray()
     }
 
     companion object {
