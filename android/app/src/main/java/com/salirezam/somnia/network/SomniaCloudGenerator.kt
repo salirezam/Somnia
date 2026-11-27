@@ -2027,64 +2027,81 @@ class SomniaCloudGenerator(
                 }
             }
 
-            // 2. Strip synthetic diacritics (Raavi runs its own Persian G2P) and split into short chunks (<= 100 chars)
-            // so every request finishes well under Cloudflare Quick Tunnel's 100-second proxy timeout.
+            // 2. Strip synthetic diacritics (Raavi runs its own Persian G2P) and split into balanced chunks (<= 250 chars)
+            // On Colab T4 GPU each 250-char chunk takes ~15-20s (well under Cloudflare's 100s proxy timeout)
+            // and cuts long stories from 75+ requests down to ~25. If any chunk times out (e.g. on CPU),
+            // it automatically splits in half and retries.
             val cleanForRaavi = storyText
                 .replace(Regex("[\\u064B-\\u065F\\u0670]"), "")
                 .replace(Regex("\\s+"), " ")
                 .trim()
-            val chunks = splitTextIntoChunks(cleanForRaavi, maxChars = 100)
+            val chunks = splitTextIntoChunks(cleanForRaavi, maxChars = 250)
             if (chunks.isEmpty() || cancelToken?.isCancelled == true) {
                 if (chunks.isEmpty()) lastRaaviErrorDetail = "Story text is empty"
                 return false
             }
 
-            // 3. Synthesize chunks (with 1 automatic retry per chunk for transient tunnel glitches)
-            for ((idx, chunk) in chunks.withIndex()) {
+            // 3. Synthesize chunks with Connection:close, 4 retries + backoff, and automatic half-split fallback
+            var chunkFileCounter = 0
+            fun synthesizeSegment(segText: String, chunkIdx: Int, totalChunks: Int, depth: Int): Boolean {
                 if (cancelToken?.isCancelled == true) return false
                 var audioId: String? = null
-                for (attempt in 1..2) {
+                val maxAttempts = if (depth == 0) 4 else 2
+                for (attempt in 1..maxAttempts) {
                     if (cancelToken?.isCancelled == true) return false
-                    audioId = requestRaaviTts(chunk, chosenVoice, baseUrl, timeoutSeconds, cancelToken, idx + 1, chunks.size)
+                    audioId = requestRaaviTts(segText, chosenVoice, baseUrl, timeoutSeconds, cancelToken, chunkIdx, totalChunks)
                     if (audioId != null) break
-                    if (attempt < 2 && cancelToken?.isCancelled != true) {
-                        Thread.sleep(1500)
+                    if (attempt < maxAttempts && cancelToken?.isCancelled != true) {
+                        Thread.sleep(attempt * 2000L)
                     }
                 }
-                if (audioId == null || cancelToken?.isCancelled == true) return false
-
-                val chunkDest = if (chunks.size == 1) {
-                    destAudioFile
-                } else {
-                    File(destAudioFile.parentFile, "${destAudioFile.nameWithoutExtension}_raavi_$idx.wav").also {
-                        tempChunkFiles.add(it)
+                if (audioId == null) {
+                    // Adaptive fallback: split oversized/problematic chunk in half and try each half
+                    if (depth < 2 && segText.length > 75 && cancelToken?.isCancelled != true) {
+                        val halves = splitTextIntoChunks(segText, maxChars = (segText.length / 2).coerceAtLeast(45))
+                        if (halves.size > 1) {
+                            lastRaaviErrorDetail = null
+                            return halves.all { half -> synthesizeSegment(half, chunkIdx, totalChunks, depth + 1) }
+                        }
                     }
+                    return false
+                }
+
+                val fileIdx = chunkFileCounter++
+                val chunkDest = File(destAudioFile.parentFile, "${destAudioFile.nameWithoutExtension}_raavi_$fileIdx.wav").also {
+                    tempChunkFiles.add(it)
                 }
                 var ok = false
-                for (attempt in 1..2) {
+                for (attempt in 1..3) {
                     if (cancelToken?.isCancelled == true) return false
-                    ok = downloadRaaviAudio(audioId, chunkDest, baseUrl, timeoutSeconds, cancelToken, idx + 1, chunks.size)
+                    ok = downloadRaaviAudio(audioId, chunkDest, baseUrl, timeoutSeconds, cancelToken, chunkIdx, totalChunks)
                     if (ok && chunkDest.exists() && chunkDest.length() > 512) break
-                    if (attempt < 2 && cancelToken?.isCancelled != true) {
-                        Thread.sleep(1000)
+                    if (attempt < 3 && cancelToken?.isCancelled != true) {
+                        Thread.sleep(attempt * 1500L)
                     }
                 }
                 if (!ok || cancelToken?.isCancelled == true || !chunkDest.exists() || chunkDest.length() <= 512) {
                     if (lastRaaviErrorDetail == null && cancelToken?.isCancelled != true) {
-                        lastRaaviErrorDetail = "Audio chunk ${idx + 1}/${chunks.size} empty or invalid"
+                        lastRaaviErrorDetail = "Audio chunk $chunkIdx/$totalChunks empty or invalid"
                     }
+                    return false
+                }
+                return true
+            }
+
+            for ((idx, chunk) in chunks.withIndex()) {
+                if (cancelToken?.isCancelled == true) return false
+                if (!synthesizeSegment(chunk, idx + 1, chunks.size, depth = 0)) {
                     return false
                 }
             }
 
-            // 4. If multiple chunks, concatenate the WAV streams
-            if (chunks.size > 1) {
-                if (cancelToken?.isCancelled == true) return false
-                val concatOk = concatenateWavFiles(tempChunkFiles, destAudioFile)
-                if (!concatOk) {
-                    lastRaaviErrorDetail = "Failed to merge ${chunks.size} WAV chunks"
-                    return false
-                }
+            // 4. Merge synthesized WAV segment(s) into destAudioFile
+            if (cancelToken?.isCancelled == true || tempChunkFiles.isEmpty()) return false
+            val concatOk = concatenateWavFiles(tempChunkFiles, destAudioFile)
+            if (!concatOk) {
+                lastRaaviErrorDetail = "Failed to merge ${tempChunkFiles.size} WAV chunks"
+                return false
             }
 
             (cancelToken?.isCancelled != true) && destAudioFile.exists() && destAudioFile.length() > 512
@@ -2118,6 +2135,7 @@ class SomniaCloudGenerator(
             doOutput = true
             requestMethod = "POST"
             setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            setRequestProperty("Connection", "close")
         }
         cancelToken?.registerConnection(conn)
         return try {
@@ -2165,6 +2183,7 @@ class SomniaCloudGenerator(
             doOutput = true
             requestMethod = "POST"
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("Connection", "close")
         }
         cancelToken?.registerConnection(conn)
         return try {
@@ -2219,6 +2238,7 @@ class SomniaCloudGenerator(
             connectTimeout = 60_000
             readTimeout = timeoutMs
             requestMethod = "GET"
+            setRequestProperty("Connection", "close")
         }
         cancelToken?.registerConnection(conn)
         return try {
