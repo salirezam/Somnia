@@ -35,6 +35,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -4699,19 +4701,61 @@ private fun FullScreenStorybookDialog(
 
                 Spacer(modifier = Modifier.height(4.dp))
 
-                // Big picture
-                Crossfade(
-                    targetState = currentScene,
-                    animationSpec = tween(durationMillis = 700),
-                    label = "FullScreenSceneCrossfade"
-                ) { sceneToShow ->
-                    StoryIllustrationArtwork(
-                        motif = sceneToShow.motif,
-                        size = dynamicArtSize,
-                        cornerRadius = 22.dp,
-                        localImagePath = sceneToShow.localImagePath
-                            ?: if (sceneToShow.index == 0) story.illustration.localImagePath else null
-                    )
+                // Slidable big picture (swipe left/right to change scenes, auto-slides with voice)
+                val scenesList = remember(story.id, story.scenes) {
+                    if (story.scenes.isNotEmpty()) story.scenes else listOf(currentScene)
+                }
+                val pagerState = rememberPagerState(
+                    initialPage = currentScene.index.coerceIn(0, scenesList.lastIndex),
+                    pageCount = { scenesList.size }
+                )
+                var lastSyncedSceneIdx by remember(story.id) {
+                    mutableIntStateOf(currentScene.index.coerceIn(0, scenesList.lastIndex))
+                }
+
+                // Voice advanced to a new scene -> smoothly slide pager to it
+                LaunchedEffect(currentScene.index) {
+                    val target = currentScene.index.coerceIn(0, scenesList.lastIndex)
+                    if (target != lastSyncedSceneIdx) {
+                        lastSyncedSceneIdx = target
+                        if (pagerState.currentPage != target) {
+                            runCatching { pagerState.animateScrollToPage(target) }
+                        }
+                    }
+                }
+
+                // User swiped to a different picture -> seek audio to that scene
+                LaunchedEffect(pagerState.settledPage) {
+                    val settled = pagerState.settledPage.coerceIn(0, scenesList.lastIndex)
+                    if (settled != lastSyncedSceneIdx && !pagerState.isScrollInProgress) {
+                        lastSyncedSceneIdx = settled
+                        val targetFrac = (story.sceneFractionRange(settled).first + 0.002f).coerceIn(0f, 0.99f)
+                        onSeekFraction(targetFrac)
+                    }
+                }
+
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(dynamicArtSize),
+                        pageSpacing = 12.dp
+                    ) { pageIdx ->
+                        val sceneToShow = scenesList[pageIdx]
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            StoryIllustrationArtwork(
+                                motif = sceneToShow.motif,
+                                size = dynamicArtSize,
+                                cornerRadius = 22.dp,
+                                localImagePath = sceneToShow.localImagePath
+                                    ?: if (sceneToShow.index == 0) story.illustration.localImagePath else null
+                            )
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))
