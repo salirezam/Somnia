@@ -2,6 +2,7 @@ package com.salirezam.somnia.ui
 
 import android.Manifest
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
@@ -151,6 +152,23 @@ fun SomniaApp(
         val colors = LocalSomniaColors.current
         val activeStory = state.activeStory
         val activeVoice = state.voiceById(state.activeVoiceId)
+        var isFullScreenStorybookOpen by remember { mutableStateOf(false) }
+
+        if (isFullScreenStorybookOpen && activeStory != null) {
+            BackHandler { isFullScreenStorybookOpen = false }
+            FullScreenStorybookDialog(
+                story = activeStory,
+                uiLanguage = state.uiLanguage,
+                isPlaying = state.isPlaying,
+                elapsedSeconds = state.elapsedSeconds,
+                totalSeconds = state.effectiveTotalSeconds,
+                onPlayPause = viewModel::togglePlayPause,
+                onSeekBy = viewModel::seekBySeconds,
+                onSeekFraction = viewModel::seekToFraction,
+                onDismiss = { isFullScreenStorybookOpen = false }
+            )
+            return@SomniaTheme
+        }
 
         Scaffold(
             containerColor = colors.background,
@@ -380,6 +398,7 @@ fun SomniaApp(
                     lastGenerationMessage = state.lastGenerationMessage,
                     onClearGenerationMessage = viewModel::clearGenerationMessage,
                     onClose = { viewModel.openPlayerSheet(false) },
+                    onOpenFullScreenStorybook = { isFullScreenStorybookOpen = true },
                     onPlayPause = viewModel::togglePlayPause,
                     onSeekBy = viewModel::seekBySeconds,
                     onSeekFraction = viewModel::seekToFraction,
@@ -1204,6 +1223,7 @@ private fun NowPlayingSheet(
     lastGenerationMessage: String?,
     onClearGenerationMessage: () -> Unit,
     onClose: () -> Unit,
+    onOpenFullScreenStorybook: () -> Unit = {},
     onPlayPause: () -> Unit,
     onSeekBy: (Int) -> Unit,
     onSeekFraction: (Float) -> Unit,
@@ -1596,7 +1616,7 @@ private fun NowPlayingSheet(
                     cornerRadius = 36.dp,
                     localImagePath = sceneToShow.localImagePath
                         ?: if (sceneToShow.index == 0) story.illustration.localImagePath else null,
-                    modifier = Modifier.clickable { showFullScreenStorybook = true }
+                    modifier = Modifier.clickable { onOpenFullScreenStorybook() }
                 )
             }
         }
@@ -1656,7 +1676,7 @@ private fun NowPlayingSheet(
             color = colors.textSecondary,
             textAlign = TextAlign.Center,
             modifier = Modifier.clickable {
-                if (showStoryText) showStoryText = false else showFullScreenStorybook = true
+                if (showStoryText) showStoryText = false else onOpenFullScreenStorybook()
             }
         )
 
@@ -4555,261 +4575,256 @@ private fun FullScreenStorybookDialog(
         0f
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = true
-        )
+    val hostView = LocalView.current
+    DisposableEffect(isPlaying) {
+        hostView.keepScreenOn = isPlaying
+        onDispose { hostView.keepScreenOn = false }
+    }
+
+    val textScrollState = rememberScrollState()
+    LaunchedEffect(currentScene.index) {
+        textScrollState.scrollTo(0)
+    }
+    LaunchedEffect(currentScene.index, localSceneProgress, textScrollState.maxValue) {
+        if (textScrollState.maxValue > 0) {
+            val targetScroll = (localSceneProgress * textScrollState.maxValue).toInt()
+                .coerceIn(0, textScrollState.maxValue)
+            textScrollState.animateScrollTo(targetScroll)
+        }
+    }
+
+    val sceneText = currentScene.excerpt.ifBlank { story.text }.trim()
+    val highlightedText = remember(sceneText, localSceneProgress, colors) {
+        val words = sceneText.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.isEmpty()) {
+            buildAnnotatedString { append(sceneText) }
+        } else {
+            val activeWordIdx = (localSceneProgress * words.size).toInt().coerceIn(0, words.lastIndex)
+            val highlightStart = (activeWordIdx - 1).coerceAtLeast(0)
+            val highlightEnd = (activeWordIdx + 1).coerceAtMost(words.lastIndex)
+            buildAnnotatedString {
+                words.forEachIndexed { idx, word ->
+                    if (idx > 0) append(" ")
+                    when {
+                        idx in highlightStart..highlightEnd -> {
+                            withStyle(
+                                SpanStyle(
+                                    color = colors.accent,
+                                    background = colors.accent.copy(alpha = 0.20f),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            ) {
+                                append(word)
+                            }
+                        }
+                        idx < highlightStart -> {
+                            withStyle(
+                                SpanStyle(color = colors.textPrimary.copy(alpha = 0.88f))
+                            ) {
+                                append(word)
+                            }
+                        }
+                        else -> {
+                            withStyle(
+                                SpanStyle(color = colors.textSecondary.copy(alpha = 0.72f))
+                            ) {
+                                append(word)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+        color = colors.background
     ) {
-        val dialogView = LocalView.current
-        DisposableEffect(isPlaying) {
-            dialogView.keepScreenOn = isPlaying
-            onDispose { dialogView.keepScreenOn = false }
-        }
-
-        val textScrollState = rememberScrollState()
-        LaunchedEffect(currentScene.index) {
-            textScrollState.scrollTo(0)
-        }
-        LaunchedEffect(currentScene.index, localSceneProgress, textScrollState.maxValue) {
-            if (textScrollState.maxValue > 0) {
-                val targetScroll = (localSceneProgress * textScrollState.maxValue).toInt()
-                    .coerceIn(0, textScrollState.maxValue)
-                textScrollState.animateScrollTo(targetScroll)
-            }
-        }
-
-        val sceneText = currentScene.excerpt.ifBlank { story.text }.trim()
-        val highlightedText = remember(sceneText, localSceneProgress, colors) {
-            val words = sceneText.split(Regex("\\s+")).filter { it.isNotEmpty() }
-            if (words.isEmpty()) {
-                buildAnnotatedString { append(sceneText) }
-            } else {
-                val activeWordIdx = (localSceneProgress * words.size).toInt().coerceIn(0, words.lastIndex)
-                val highlightStart = (activeWordIdx - 1).coerceAtLeast(0)
-                val highlightEnd = (activeWordIdx + 1).coerceAtMost(words.lastIndex)
-                buildAnnotatedString {
-                    words.forEachIndexed { idx, word ->
-                        if (idx > 0) append(" ")
-                        when {
-                            idx in highlightStart..highlightEnd -> {
-                                withStyle(
-                                    SpanStyle(
-                                        color = colors.accent,
-                                        background = colors.accent.copy(alpha = 0.20f),
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                ) {
-                                    append(word)
-                                }
-                            }
-                            idx < highlightStart -> {
-                                withStyle(
-                                    SpanStyle(color = colors.textPrimary.copy(alpha = 0.88f))
-                                ) {
-                                    append(word)
-                                }
-                            }
-                            else -> {
-                                withStyle(
-                                    SpanStyle(color = colors.textSecondary.copy(alpha = 0.72f))
-                                ) {
-                                    append(word)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = colors.background
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 14.dp, vertical = 6.dp)
         ) {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-            ) {
-                val dynamicArtSize = minOf(maxWidth - 8.dp, maxHeight * 0.42f).coerceIn(170.dp, 380.dp)
-                val fullArtPx = with(LocalDensity.current) { dynamicArtSize.roundToPx().coerceAtLeast(384) }
+            val dynamicArtSize = minOf(maxWidth - 8.dp, maxHeight * 0.44f).coerceIn(170.dp, 380.dp)
+            val fullArtPx = with(LocalDensity.current) { dynamicArtSize.roundToPx().coerceAtLeast(384) }
 
-                LaunchedEffect(story.id, story.scenes, fullArtPx) {
-                    story.scenes.forEach { sc ->
-                        val path = sc.localImagePath
-                            ?: if (sc.index == 0) story.illustration.localImagePath else null
-                        if (path != null) {
-                            CoverBitmapCache.loadOrGet(path, fullArtPx)
-                        }
+            LaunchedEffect(story.id, story.scenes, fullArtPx) {
+                story.scenes.forEach { sc ->
+                    val path = sc.localImagePath
+                        ?: if (sc.index == 0) story.illustration.localImagePath else null
+                    if (path != null) {
+                        CoverBitmapCache.loadOrGet(path, fullArtPx)
                     }
                 }
+            }
 
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalAlignment = Alignment.CenterHorizontally
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // Top bar
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Top bar
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = story.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            val sceneNumStr = (currentScene.index + 1).toLocalizedDigits(uiLanguage)
-                            val totalScenesStr = sceneCount.toLocalizedDigits(uiLanguage)
-                            Text(
-                                text = if (isFa) "صحنه $sceneNumStr از $totalScenesStr" else "Scene $sceneNumStr of $totalScenesStr",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.accent
-                            )
-                        }
-                        IconButton(onClick = onDismiss) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = if (isFa) "بستن" else "Close",
-                                tint = colors.textPrimary
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    // Big picture
-                    Crossfade(
-                        targetState = currentScene,
-                        animationSpec = tween(durationMillis = 700),
-                        label = "FullScreenSceneCrossfade"
-                    ) { sceneToShow ->
-                        StoryIllustrationArtwork(
-                            motif = sceneToShow.motif,
-                            size = dynamicArtSize,
-                            cornerRadius = 22.dp,
-                            localImagePath = sceneToShow.localImagePath
-                                ?: if (sceneToShow.index == 0) story.illustration.localImagePath else null
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = story.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val sceneNumStr = (currentScene.index + 1).toLocalizedDigits(uiLanguage)
+                        val totalScenesStr = sceneCount.toLocalizedDigits(uiLanguage)
+                        Text(
+                            text = if (isFa) "صحنه $sceneNumStr از $totalScenesStr" else "Scene $sceneNumStr of $totalScenesStr",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.accent
                         )
                     }
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = if (isFa) "بستن" else "Close",
+                            tint = colors.textPrimary
+                        )
+                    }
+                }
 
-                    Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(4.dp))
 
-                    // Highlighted story text (takes remaining middle space)
-                    Box(
+                // Big picture
+                Crossfade(
+                    targetState = currentScene,
+                    animationSpec = tween(durationMillis = 700),
+                    label = "FullScreenSceneCrossfade"
+                ) { sceneToShow ->
+                    StoryIllustrationArtwork(
+                        motif = sceneToShow.motif,
+                        size = dynamicArtSize,
+                        cornerRadius = 22.dp,
+                        localImagePath = sceneToShow.localImagePath
+                            ?: if (sceneToShow.index == 0) story.illustration.localImagePath else null
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Highlighted story text (takes remaining middle space)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(colors.surface.copy(alpha = 0.72f))
+                        .border(1.dp, colors.divider, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .verticalScroll(textScrollState)
+                ) {
+                    CompositionLocalProvider(
+                        LocalLayoutDirection provides if (storyIsRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+                    ) {
+                        Text(
+                            text = highlightedText,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = 18.sp,
+                                lineHeight = 30.sp
+                            ),
+                            textAlign = if (storyIsRtl) TextAlign.Right else TextAlign.Left,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                // Bottom slider + timestamps + -5s / Play-Pause / +5s buttons
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(colors.surface.copy(alpha = 0.72f))
-                            .border(1.dp, colors.divider, RoundedCornerShape(16.dp))
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
-                            .verticalScroll(textScrollState)
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        CompositionLocalProvider(
-                            LocalLayoutDirection provides if (storyIsRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
-                        ) {
-                            Text(
-                                text = highlightedText,
-                                style = MaterialTheme.typography.bodyLarge.copy(
-                                    fontSize = 18.sp,
-                                    lineHeight = 30.sp
-                                ),
-                                textAlign = if (storyIsRtl) TextAlign.Right else TextAlign.Left,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    // Bottom slider + timestamps + -5s / Play-Pause / +5s buttons
-                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        Column(
+                        Slider(
+                            value = fraction,
+                            onValueChange = onSeekFraction,
+                            colors = SliderDefaults.colors(
+                                thumbColor = colors.accent,
+                                activeTrackColor = colors.accent,
+                                inactiveTrackColor = colors.divider
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                                .height(28.dp)
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Slider(
-                                value = fraction,
-                                onValueChange = onSeekFraction,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = colors.accent,
-                                    activeTrackColor = colors.accent,
-                                    inactiveTrackColor = colors.divider
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(28.dp)
+                            Text(
+                                text = formatSeconds(elapsedSeconds, uiLanguage),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                            Text(
+                                text = formatSeconds(safeTotal, uiLanguage),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(32.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                        ) {
+                            IconButton(
+                                onClick = { onSeekBy(-5) },
+                                modifier = Modifier.size(48.dp)
                             ) {
-                                Text(
-                                    text = formatSeconds(elapsedSeconds, uiLanguage),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.textSecondary
-                                )
-                                Text(
-                                    text = formatSeconds(safeTotal, uiLanguage),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.textSecondary
+                                Icon(
+                                    imageVector = Icons.Outlined.Replay5,
+                                    contentDescription = if (isFa) "۵ ثانیه قبل" else "Back 5 seconds",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(28.dp)
                                 )
                             }
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(32.dp, Alignment.CenterHorizontally),
-                                verticalAlignment = Alignment.CenterVertically,
+
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 8.dp)
+                                    .size(64.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.accent)
+                                    .clickable(onClick = onPlayPause),
+                                contentAlignment = Alignment.Center
                             ) {
-                                IconButton(
-                                    onClick = { onSeekBy(-5) },
-                                    modifier = Modifier.size(48.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Replay5,
-                                        contentDescription = if (isFa) "۵ ثانیه قبل" else "Back 5 seconds",
-                                        tint = colors.textSecondary,
-                                        modifier = Modifier.size(28.dp)
-                                    )
-                                }
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                                    contentDescription = if (isPlaying) "Pause" else "Play",
+                                    tint = colors.onAccent,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                            }
 
-                                Box(
-                                    modifier = Modifier
-                                        .size(62.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.accent)
-                                        .clickable(onClick = onPlayPause),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                                        contentDescription = if (isPlaying) "Pause" else "Play",
-                                        tint = colors.onAccent,
-                                        modifier = Modifier.size(32.dp)
-                                    )
-                                }
-
-                                IconButton(
-                                    onClick = { onSeekBy(5) },
-                                    modifier = Modifier.size(48.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Forward5,
-                                        contentDescription = if (isFa) "۵ ثانیه بعد" else "Forward 5 seconds",
-                                        tint = colors.textSecondary,
-                                        modifier = Modifier.size(28.dp)
-                                    )
-                                }
+                            IconButton(
+                                onClick = { onSeekBy(5) },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Forward5,
+                                    contentDescription = if (isFa) "۵ ثانیه بعد" else "Forward 5 seconds",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(28.dp)
+                                )
                             }
                         }
                     }
