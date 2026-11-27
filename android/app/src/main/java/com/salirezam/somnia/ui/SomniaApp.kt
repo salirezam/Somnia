@@ -4,6 +4,9 @@ import android.Manifest
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.platform.LocalDensity
 import com.salirezam.somnia.local.CillaModelStatus
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -1499,14 +1502,30 @@ private fun NowPlayingSheet(
                 }
             }
         } else {
-            StoryIllustrationArtwork(
-                motif = currentScene.motif,
-                size = 210.dp,
-                cornerRadius = 36.dp,
-                localImagePath = currentScene.localImagePath
-                    ?: if (currentScene.index == 0) story.illustration.localImagePath else null,
-                modifier = Modifier.clickable { showStoryText = true }
-            )
+            val mainArtPx = with(LocalDensity.current) { 210.dp.roundToPx().coerceAtLeast(256) }
+            LaunchedEffect(story.id, story.scenes) {
+                story.scenes.forEach { sc ->
+                    val path = sc.localImagePath
+                        ?: if (sc.index == 0) story.illustration.localImagePath else null
+                    if (path != null) {
+                        CoverBitmapCache.loadOrGet(path, mainArtPx)
+                    }
+                }
+            }
+            Crossfade(
+                targetState = currentScene,
+                animationSpec = tween(durationMillis = 700),
+                label = "SceneCoverCrossfade"
+            ) { sceneToShow ->
+                StoryIllustrationArtwork(
+                    motif = sceneToShow.motif,
+                    size = 210.dp,
+                    cornerRadius = 36.dp,
+                    localImagePath = sceneToShow.localImagePath
+                        ?: if (sceneToShow.index == 0) story.illustration.localImagePath else null,
+                    modifier = Modifier.clickable { showStoryText = true }
+                )
+            }
         }
 
         if (story.scenes.size > 1) {

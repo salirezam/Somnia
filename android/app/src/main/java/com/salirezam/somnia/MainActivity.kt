@@ -103,12 +103,16 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                var lastAppliedVolume = -1f
                 while (state.isPlaying) {
                     delay(1000L)
                     val mp = mediaPlayer
                     val vol = viewModel.state.value.playbackVolume
                     if (mp != null && mp.isPlaying) {
-                        mp.setVolume(vol, vol)
+                        if (vol != lastAppliedVolume) {
+                            mp.setVolume(vol, vol)
+                            lastAppliedVolume = vol
+                        }
                         val posSec = (mp.currentPosition / 1000).coerceAtLeast(0)
                         val durSec = (mp.duration / 1000).coerceAtLeast(1)
                         viewModel.tickPlaybackSecond(posSec, durSec)

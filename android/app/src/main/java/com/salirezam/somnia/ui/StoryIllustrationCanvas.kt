@@ -1,6 +1,7 @@
 package com.salirezam.somnia.ui
 
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -9,7 +10,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -17,13 +19,55 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.salirezam.somnia.model.IllustrationMotif
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
+
+internal object CoverBitmapCache {
+    // Holds up to 24 decoded scene/thumbnail ImageBitmaps to prevent main-thread decode & GC spikes
+    private val cache = object : LruCache<String, ImageBitmap>(24) {}
+
+    fun get(path: String, maxDimPx: Int): ImageBitmap? = cache.get("$path@$maxDimPx")
+
+    suspend fun loadOrGet(path: String, maxDimPx: Int): ImageBitmap? {
+        val key = "$path@$maxDimPx"
+        cache.get(key)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            cache.get(key)?.let { return@withContext it }
+            val file = File(path)
+            if (!file.exists() || file.length() <= 16L) return@withContext null
+            try {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(path, bounds)
+                var inSampleSize = 1
+                val maxSrc = maxOf(bounds.outWidth, bounds.outHeight)
+                if (maxSrc > maxDimPx && maxDimPx > 0) {
+                    while ((maxSrc / (inSampleSize * 2)) >= maxDimPx) {
+                        inSampleSize *= 2
+                    }
+                }
+                val decodeOpts = BitmapFactory.Options().apply {
+                    this.inSampleSize = inSampleSize
+                }
+                val bmp = BitmapFactory.decodeFile(path, decodeOpts)?.asImageBitmap()
+                if (bmp != null) {
+                    cache.put(key, bmp)
+                }
+                bmp
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+}
 
 @Composable
 fun StoryIllustrationArtwork(
@@ -33,15 +77,15 @@ fun StoryIllustrationArtwork(
     localImagePath: String? = null,
     modifier: Modifier = Modifier
 ) {
-    val fileStamp = if (localImagePath != null) {
-        val f = File(localImagePath)
-        if (f.exists()) f.lastModified() xor f.length() else 0L
-    } else {
-        0L
-    }
-    val bitmap = remember(localImagePath, fileStamp) {
-        if (localImagePath != null && File(localImagePath).exists()) {
-            BitmapFactory.decodeFile(localImagePath)?.asImageBitmap()
+    val targetPx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(96) }
+    val cachedImmediate = if (localImagePath != null) CoverBitmapCache.get(localImagePath, targetPx) else null
+    val bitmap by produceState<ImageBitmap?>(
+        initialValue = cachedImmediate,
+        key1 = localImagePath,
+        key2 = targetPx
+    ) {
+        value = if (localImagePath != null) {
+            CoverBitmapCache.loadOrGet(localImagePath, targetPx)
         } else {
             null
         }
@@ -54,7 +98,7 @@ fun StoryIllustrationArtwork(
                 .clip(RoundedCornerShape(cornerRadius))
         ) {
             Image(
-                bitmap = bitmap,
+                bitmap = bitmap!!,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
