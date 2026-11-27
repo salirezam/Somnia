@@ -46,10 +46,11 @@ data class CillaMiniConfig(
     val sampleRate: Int = 24000,
     val frameSize: Int = 1920,
     val latentDim: Int = 32,
+    val flowType: String = "drifting",
     val lsdSteps: Int = 1,
-    val temperature: Float = 0.7f,
-    val eosThreshold: Float = -4.0f,
-    val minFrames: Int = 8,
+    val temperature: Float = 0.3f,
+    val eosThreshold: Float = -2.0f,
+    val minFrames: Int = 6,
     val maxFramesPerChunk: Int = 450
 ) {
     companion object {
@@ -62,10 +63,11 @@ data class CillaMiniConfig(
                     sampleRate = root.optInt("sample_rate", 24000),
                     frameSize = root.optInt("frame_size", 1920),
                     latentDim = root.optInt("latent_dim", 32),
+                    flowType = root.optString("flow_type", "drifting"),
                     lsdSteps = root.optInt("lsd_steps", 1).coerceIn(1, 16),
-                    temperature = root.optDouble("temperature", 0.7).toFloat().coerceIn(0.05f, 2.0f),
-                    eosThreshold = root.optDouble("eos_threshold", -4.0).toFloat(),
-                    minFrames = root.optInt("min_frames", 8).coerceAtLeast(1),
+                    temperature = root.optDouble("temperature", 0.3).toFloat().coerceIn(0.05f, 2.0f),
+                    eosThreshold = root.optDouble("eos_threshold", -2.0).toFloat(),
+                    minFrames = root.optInt("min_frames", 6).coerceAtLeast(1),
                     maxFramesPerChunk = root.optInt("max_frames_per_chunk", 450).coerceIn(50, 2000)
                 )
             }.getOrDefault(CillaMiniConfig())
@@ -536,8 +538,13 @@ class LocalCillaMiniEngine(
                         val fb = outTensor.floatBuffer
                         val v = FloatArray(fb.remaining())
                         fb.get(v)
-                        for (j in 0 until ldim) {
-                            x[j] += v[j] * dt
+                        if (config.flowType == "drifting") {
+                            // One-step drifting head outputs the latent sample directly
+                            System.arraycopy(v, 0, x, 0, minOf(ldim, v.size))
+                        } else {
+                            for (j in 0 until ldim) {
+                                x[j] += v[j] * dt
+                            }
                         }
                     }
                 } finally {
@@ -567,6 +574,15 @@ class LocalCillaMiniEngine(
             }
             val numElems = concreteShape.fold(1L) { acc, d -> acc * d }.toInt()
             val tensor = when (tInfo.type) {
+                OnnxJavaType.BOOL -> {
+                    val initVal: Byte = if (name.endsWith("_first")) 1 else 0
+                    OnnxTensor.createTensor(
+                        env,
+                        ByteBuffer.wrap(ByteArray(numElems) { initVal }),
+                        concreteShape,
+                        OnnxJavaType.BOOL
+                    )
+                }
                 OnnxJavaType.INT64 -> OnnxTensor.createTensor(env, LongBuffer.wrap(LongArray(numElems)), concreteShape)
                 OnnxJavaType.INT32 -> OnnxTensor.createTensor(env, IntBuffer.wrap(IntArray(numElems)), concreteShape)
                 else -> OnnxTensor.createTensor(env, FloatBuffer.wrap(FloatArray(numElems)), concreteShape)
@@ -580,6 +596,12 @@ class LocalCillaMiniEngine(
         val info = source.info
         val shape = info.shape
         return when (info.type) {
+            OnnxJavaType.BOOL -> {
+                val bb = source.byteBuffer
+                val arr = ByteArray(bb.remaining())
+                bb.get(arr)
+                OnnxTensor.createTensor(env, ByteBuffer.wrap(arr), shape, OnnxJavaType.BOOL)
+            }
             OnnxJavaType.INT64 -> {
                 val lb = source.longBuffer
                 val arr = LongArray(lb.remaining())
