@@ -15,6 +15,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,7 +28,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1530,12 +1533,20 @@ private fun NowPlayingSheet(
 
         if (story.scenes.size > 1) {
             Spacer(modifier = Modifier.height(10.dp))
+            val sceneStripState = rememberLazyListState()
+            LaunchedEffect(story.id, currentScene.index) {
+                val targetIndex = (currentScene.index - 1).coerceAtLeast(0)
+                runCatching { sceneStripState.animateScrollToItem(targetIndex) }
+            }
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                Row(
+                LazyRow(
+                    state = sceneStripState,
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    story.scenes.forEach { scene ->
+                    items(story.scenes, key = { "${story.id}_sc_${it.index}" }) { scene ->
                         val isActiveScene = scene.index == currentScene.index
                         Box(
                             modifier = Modifier

@@ -101,9 +101,9 @@ class SomniaCloudGenerator(
         if (scenes.isEmpty() || destFiles.size < scenes.size) return@withContext 0
         when (engine) {
             CoverEngine.CLOUDFLARE_FLUX -> {
-                tryCloudflareFluxFourPanelGrid(
+                tryCloudflareFluxParagraphScenes(
                     storyTitle = storyTitle,
-                    storyText = storyText,
+                    scenes = scenes,
                     baseMotif = baseMotif,
                     destFiles = destFiles.take(scenes.size),
                     accountId = cloudflareAccountId,
@@ -111,18 +111,18 @@ class SomniaCloudGenerator(
                 )
             }
             CoverEngine.HF_FLUX_FREE -> {
-                tryHfFluxFourPanelGrid(
+                tryHfFluxParagraphScenes(
                     storyTitle = storyTitle,
-                    storyText = storyText,
+                    scenes = scenes,
                     baseMotif = baseMotif,
                     destFiles = destFiles.take(scenes.size),
                     variationSeed = variationSeed
                 )
             }
             CoverEngine.GEMINI_IMAGE -> {
-                tryGeminiFourPanelGrid(
+                tryGeminiParagraphScenes(
                     storyTitle = storyTitle,
-                    storyText = storyText,
+                    scenes = scenes,
                     baseMotif = baseMotif,
                     destFiles = destFiles.take(scenes.size),
                     geminiApiKey = geminiApiKey
@@ -202,9 +202,198 @@ class SomniaCloudGenerator(
         }
     }
 
-    private fun tryCloudflareFluxFourPanelGrid(
+    /**
+     * Detects and trims white, light-cream, or uniform solid borders/gutters from generated images
+     * so every cover renders full-bleed edge-to-edge with no white frame.
+     */
+    private fun trimUniformOrLightBorder(src: Bitmap, isGridPanel: Boolean = false): Bitmap {
+        val w = src.width
+        val h = src.height
+        if (w < 64 || h < 64) return src
+
+        fun isLightOrWhite(px: Int): Boolean {
+            val r = Color.red(px)
+            val g = Color.green(px)
+            val b = Color.blue(px)
+            val maxC = maxOf(r, maxOf(g, b))
+            val minC = minOf(r, minOf(g, b))
+            return minC >= 218 && (maxC - minC) <= 28
+        }
+
+        fun isNearColor(px: Int, refR: Int, refG: Int, refB: Int): Boolean {
+            return kotlin.math.abs(Color.red(px) - refR) <= 18 &&
+                kotlin.math.abs(Color.green(px) - refG) <= 18 &&
+                kotlin.math.abs(Color.blue(px) - refB) <= 18
+        }
+
+        fun isBorderRow(y: Int): Boolean {
+            val samples = 24
+            val refPx = src.getPixel(w / 2, y)
+            val refR = Color.red(refPx)
+            val refG = Color.green(refPx)
+            val refB = Color.blue(refPx)
+            var lightCount = 0
+            var uniformCount = 0
+            for (s in 0 until samples) {
+                val x = ((s + 0.5f) * w / samples).toInt().coerceIn(0, w - 1)
+                val px = src.getPixel(x, y)
+                if (isLightOrWhite(px)) lightCount++
+                if (isNearColor(px, refR, refG, refB)) uniformCount++
+            }
+            return lightCount >= (samples * 0.78f) || uniformCount >= (samples * 0.88f)
+        }
+
+        fun isBorderCol(x: Int): Boolean {
+            val samples = 24
+            val refPx = src.getPixel(x, h / 2)
+            val refR = Color.red(refPx)
+            val refG = Color.green(refPx)
+            val refB = Color.blue(refPx)
+            var lightCount = 0
+            var uniformCount = 0
+            for (s in 0 until samples) {
+                val y = ((s + 0.5f) * h / samples).toInt().coerceIn(0, h - 1)
+                val px = src.getPixel(x, y)
+                if (isLightOrWhite(px)) lightCount++
+                if (isNearColor(px, refR, refG, refB)) uniformCount++
+            }
+            return lightCount >= (samples * 0.78f) || uniformCount >= (samples * 0.88f)
+        }
+
+        val maxTrimY = (h * 0.18f).toInt()
+        val maxTrimX = (w * 0.18f).toInt()
+
+        var top = 0
+        while (top < maxTrimY && isBorderRow(top)) top++
+        var bottom = h - 1
+        while (bottom > h - 1 - maxTrimY && isBorderRow(bottom)) bottom--
+        var left = 0
+        while (left < maxTrimX && isBorderCol(left)) left++
+        var right = w - 1
+        while (right > w - 1 - maxTrimX && isBorderCol(right)) right--
+
+        // Extra safety shave to eliminate anti-aliased white/gutter halos
+        val shaveY = if (top > 0 || isGridPanel) maxOf(4, (h * 0.025f).toInt()) else 0
+        val shaveBottom = if (bottom < h - 1 || isGridPanel) maxOf(4, (h * 0.025f).toInt()) else 0
+        val shaveX = if (left > 0 || isGridPanel) maxOf(4, (w * 0.025f).toInt()) else 0
+        val shaveRight = if (right < w - 1 || isGridPanel) maxOf(4, (w * 0.025f).toInt()) else 0
+
+        top = (top + shaveY).coerceAtMost(maxTrimY)
+        bottom = (bottom - shaveBottom).coerceAtLeast(h - 1 - maxTrimY)
+        left = (left + shaveX).coerceAtMost(maxTrimX)
+        right = (right - shaveRight).coerceAtLeast(w - 1 - maxTrimX)
+
+        val newW = (right - left + 1).coerceAtLeast(32)
+        val newH = (bottom - top + 1).coerceAtLeast(32)
+        if (left == 0 && top == 0 && newW == w && newH == h) return src
+        return Bitmap.createBitmap(src, left, top, newW, newH)
+    }
+
+    private fun saveBorderlessJpeg(src: Bitmap, destFile: File, isGridPanel: Boolean = false): Boolean {
+        val trimmed = trimUniformOrLightBorder(src, isGridPanel)
+        return try {
+            FileOutputStream(destFile).use { out ->
+                trimmed.compress(Bitmap.CompressFormat.JPEG, 94, out)
+                out.flush()
+            }
+            destFile.exists() && destFile.length() > 1024
+        } finally {
+            if (trimmed !== src) trimmed.recycle()
+        }
+    }
+
+    private fun splitGridBitmapIntoFiles(fullBmp: Bitmap, destFiles: List<File>): Int {
+        val halfW = (fullBmp.width / 2).coerceAtLeast(1)
+        val halfH = (fullBmp.height / 2).coerceAtLeast(1)
+        val quadrants = listOf(
+            Pair(0, 0),
+            Pair(halfW, 0),
+            Pair(0, halfH),
+            Pair(halfW, halfH)
+        )
+        var saved = 0
+        for (i in destFiles.indices) {
+            if (i >= quadrants.size) break
+            val (x, y) = quadrants[i]
+            val cropW = minOf(halfW, fullBmp.width - x).coerceAtLeast(1)
+            val cropH = minOf(halfH, fullBmp.height - y).coerceAtLeast(1)
+            val panel = Bitmap.createBitmap(fullBmp, x, y, cropW, cropH)
+            try {
+                if (saveBorderlessJpeg(panel, destFiles[i], isGridPanel = true)) {
+                    saved += 1
+                }
+            } finally {
+                panel.recycle()
+            }
+        }
+        return saved
+    }
+
+    private fun describeParagraphVisuals(
         storyTitle: String,
-        storyText: String,
+        paragraphText: String,
+        sceneIndex: Int,
+        totalScenes: Int,
+        baseMotif: IllustrationMotif
+    ): String {
+        val combined = "$storyTitle $paragraphText".lowercase()
+        val pLower = paragraphText.lowercase()
+        val heroDesc = when {
+            combined.contains("زنبور") || combined.contains("عسل") || combined.contains("کندو") || combined.contains("bee") ->
+                "a curious little storybook child and a friendly tiny golden honeybee"
+            combined.contains("خرگوش") || combined.contains("bunny") || combined.contains("rabbit") ->
+                "an adorable cream-white little bunny with long soft ears"
+            combined.contains("خرس") || combined.contains("bear") ->
+                "a cozy little brown bear cub wearing a warm knitted scarf"
+            combined.contains("جغد") || combined.contains("owl") ->
+                "a gentle silver-feathered baby owl holding a tiny golden lantern"
+            combined.contains("روباه") || combined.contains("fox") ->
+                "a cute little woodland fox with a fluffy white-tipped tail"
+            combined.contains("گربه") || combined.contains("cat") || combined.contains("پیشی") ->
+                "a fluffy little sleepy kitten with warm golden eyes"
+            combined.contains("پرنده") || combined.contains("گنجشک") || combined.contains("bird") ->
+                "a tiny warm-feathered little songbird"
+            else -> when (baseMotif) {
+                IllustrationMotif.SILVER_BUNNY -> "an adorable cream-white little bunny with long soft ears"
+                IllustrationMotif.MOON_BEAR -> "a cozy little brown bear cub wearing a warm knitted scarf"
+                IllustrationMotif.STARLIGHT_OWL -> "a gentle silver-feathered baby owl with a golden lantern"
+                IllustrationMotif.SLEEPING_FOX -> "a cute little woodland fox with a fluffy white-tipped tail"
+            }
+        }
+
+        val cues = mutableListOf<String>()
+        if (pLower.contains("کندو") || pLower.contains("موم") || pLower.contains("hive")) cues.add("inside a warm glowing golden honeycomb beehive")
+        if (pLower.contains("عسل") || pLower.contains("کاسه") || pLower.contains("honey")) cues.add("small bowls of shimmering golden honey under a big green leaf")
+        if (pLower.contains("تمشک") || pLower.contains("بوته") || pLower.contains("berry")) cues.add("sunlit wild raspberry bushes with ripe red berries")
+        if (pLower.contains("خرس") || pLower.contains("پنجه") || pLower.contains("bear")) cues.add("a big gentle brown bear beside an old forest tree")
+        if (pLower.contains("ملکه") || pLower.contains("queen")) cues.add("a graceful queen bee surrounded by tiny worker bees")
+        if (pLower.contains("پرواز") || pLower.contains("بال") || pLower.contains("fly")) cues.add("flying gently through the air over a sunlit enchanted forest")
+        if (pLower.contains("جویبار") || pLower.contains("آب") || pLower.contains("رود") || pLower.contains("brook") || pLower.contains("stream")) cues.add("beside a shimmering silver forest brook")
+        if (pLower.contains("ستاره") || pLower.contains("ماه") || pLower.contains("آسمان") || pLower.contains("star") || pLower.contains("moon")) cues.add("under a deep twilight sky filled with glowing silver stars and crescent moon")
+        if (pLower.contains("کرم") || pLower.contains("فانوس") || pLower.contains("firefl") || pLower.contains("lantern")) cues.add("surrounded by warm glowing golden fireflies and soft lantern light")
+        if (pLower.contains("جنگل") || pLower.contains("درخت") || pLower.contains("forest") || pLower.contains("tree")) cues.add("in a lush magical woodland among mossy old trees")
+        if (pLower.contains("خواب") || pLower.contains("لالایی") || pLower.contains("شب") || pLower.contains("sleep") || pLower.contains("nest")) cues.add("cozy peaceful sleepy atmosphere in a soft warm nest")
+        if (pLower.contains("ابر") || pLower.contains("cloud")) cues.add("floating softly on fluffy twilight clouds")
+
+        val sceneSetting = if (cues.isNotEmpty()) {
+            cues.distinct().take(3).joinToString(", ")
+        } else {
+            val progress = if (totalScenes > 1) sceneIndex.toFloat() / (totalScenes - 1).toFloat() else 0f
+            when {
+                sceneIndex == 0 -> "peaceful opening moment in an enchanting twilight woodland"
+                progress >= 0.85f -> "peaceful sleepy bedtime finale under twinkling stars and crescent moon"
+                else -> "magical storybook moment in a warm glowing forest meadow"
+            }
+        }
+        val cleanSnippet = paragraphText.replace(Regex("[\\u064B-\\u065F\\u0670]"), "").replace("\n", " ").trim().take(120)
+        return "Full-bleed edge-to-edge children's bedtime storybook illustration filling the entire canvas with zero white borders, no frame, no margins, no text, no letters. " +
+            "Soft Pixar and Studio Ghibli watercolor gouache style, rich cinematic warm lighting. " +
+            "Scene ${sceneIndex + 1} of $totalScenes featuring $heroDesc, $sceneSetting. Story moment: $cleanSnippet"
+    }
+
+    private fun tryCloudflareFluxParagraphScenes(
+        storyTitle: String,
+        scenes: List<StoryScene>,
         baseMotif: IllustrationMotif,
         destFiles: List<File>,
         accountId: String,
@@ -216,41 +405,21 @@ class SomniaCloudGenerator(
             lastCoverErrorDetail = "Cloudflare Account ID and API Token are required"
             return 0
         }
-        val prompt = buildFluxStoryGridPrompt(storyTitle, storyText, baseMotif)
-        val imageBytes = callCloudflareFluxApi(prompt, cleanAcc, cleanTok) ?: return 0
-        val fullBmp = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size) ?: return 0
-        return try {
-            val halfW = (fullBmp.width / 2).coerceAtLeast(1)
-            val halfH = (fullBmp.height / 2).coerceAtLeast(1)
-            val quadrants = listOf(
-                Pair(0, 0),
-                Pair(halfW, 0),
-                Pair(0, halfH),
-                Pair(halfW, halfH)
-            )
-            var saved = 0
-            for (i in destFiles.indices) {
-                if (i >= quadrants.size) break
-                val (x, y) = quadrants[i]
-                val cropW = minOf(halfW, fullBmp.width - x).coerceAtLeast(1)
-                val cropH = minOf(halfH, fullBmp.height - y).coerceAtLeast(1)
-                val panel = Bitmap.createBitmap(fullBmp, x, y, cropW, cropH)
-                try {
-                    FileOutputStream(destFiles[i]).use { out ->
-                        panel.compress(Bitmap.CompressFormat.JPEG, 94, out)
-                        out.flush()
-                    }
-                    if (destFiles[i].exists() && destFiles[i].length() > 1024) {
-                        saved += 1
-                    }
-                } finally {
-                    panel.recycle()
+        var saved = 0
+        for (i in scenes.indices) {
+            val destFile = destFiles.getOrNull(i) ?: break
+            val prompt = describeParagraphVisuals(storyTitle, scenes[i].excerpt, i, scenes.size, baseMotif)
+            val imageBytes = callCloudflareFluxApi(prompt, cleanAcc, cleanTok) ?: continue
+            val bmp = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size) ?: continue
+            try {
+                if (saveBorderlessJpeg(bmp, destFile, isGridPanel = false)) {
+                    saved += 1
                 }
+            } finally {
+                bmp.recycle()
             }
-            saved
-        } finally {
-            fullBmp.recycle()
         }
+        return saved
     }
 
     private fun tryCloudflareFluxSingleCover(
@@ -265,15 +434,11 @@ class SomniaCloudGenerator(
             lastCoverErrorDetail = "Cloudflare Account ID and API Token are required"
             return false
         }
-        val styled = "Enchanting warm children's bedtime storybook illustration, soft Pixar and Studio Ghibli watercolor gouache lighting, cozy twilight atmosphere, strictly no text, no letters: $prompt"
+        val styled = "Full-bleed edge-to-edge children's bedtime storybook illustration filling the entire frame, no white borders, no margins, soft Pixar and Studio Ghibli watercolor gouache lighting, strictly no text, no letters: $prompt"
         val imageBytes = callCloudflareFluxApi(styled, cleanAcc, cleanTok) ?: return false
         val bmp = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size) ?: return false
         return try {
-            FileOutputStream(destFile).use { out ->
-                bmp.compress(Bitmap.CompressFormat.JPEG, 94, out)
-                out.flush()
-            }
-            destFile.exists() && destFile.length() > 1024
+            saveBorderlessJpeg(bmp, destFile, isGridPanel = false)
         } finally {
             bmp.recycle()
         }
@@ -339,48 +504,45 @@ class SomniaCloudGenerator(
         return null
     }
 
-    private fun tryHfFluxFourPanelGrid(
+    private fun tryHfFluxParagraphScenes(
         storyTitle: String,
-        storyText: String,
+        scenes: List<StoryScene>,
         baseMotif: IllustrationMotif,
         destFiles: List<File>,
         variationSeed: Int
     ): Int {
-        val prompt = buildFluxStoryGridPrompt(storyTitle, storyText, baseMotif)
-        val imageBytes = callPublicFluxSpaces(prompt, variationSeed) ?: return 0
-        val fullBmp = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size) ?: return 0
-        return try {
-            val halfW = (fullBmp.width / 2).coerceAtLeast(1)
-            val halfH = (fullBmp.height / 2).coerceAtLeast(1)
-            val quadrants = listOf(
-                Pair(0, 0),
-                Pair(halfW, 0),
-                Pair(0, halfH),
-                Pair(halfW, halfH)
-            )
-            var saved = 0
-            for (i in destFiles.indices) {
-                if (i >= quadrants.size) break
-                val (x, y) = quadrants[i]
-                val cropW = minOf(halfW, fullBmp.width - x).coerceAtLeast(1)
-                val cropH = minOf(halfH, fullBmp.height - y).coerceAtLeast(1)
-                val panel = Bitmap.createBitmap(fullBmp, x, y, cropW, cropH)
-                try {
-                    FileOutputStream(destFiles[i]).use { out ->
-                        panel.compress(Bitmap.CompressFormat.JPEG, 94, out)
-                        out.flush()
+        var totalSaved = 0
+        var offset = 0
+        while (offset < scenes.size) {
+            val batchEnd = minOf(offset + 4, scenes.size)
+            val batchScenes = scenes.subList(offset, batchEnd)
+            val batchFiles = destFiles.subList(offset, batchEnd)
+            if (batchScenes.size == 1) {
+                val prompt = describeParagraphVisuals(storyTitle, batchScenes[0].excerpt, offset, scenes.size, baseMotif)
+                if (tryHfFluxSingleCover(prompt, batchFiles[0], variationSeed + offset * 37)) {
+                    totalSaved += 1
+                }
+            } else {
+                val panelPrompts = batchScenes.mapIndexed { idx, sc ->
+                    val pos = listOf("top-left", "top-right", "bottom-left", "bottom-right")[idx]
+                    val snippet = sc.excerpt.replace(Regex("[\\u064B-\\u065F\\u0670]"), "").replace("\n", " ").trim().take(80)
+                    "$pos panel: $snippet"
+                }.joinToString("; ")
+                val prompt = "Seamless edge-to-edge 2x2 square grid with ZERO white borders, ZERO white gutters, ZERO frames, ZERO text. " +
+                    "Pixar and Studio Ghibli children's storybook watercolor gouache illustrations for \"$storyTitle\": $panelPrompts."
+                val imageBytes = callPublicFluxSpaces(prompt, variationSeed + offset * 37)
+                val fullBmp = imageBytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+                if (fullBmp != null) {
+                    try {
+                        totalSaved += splitGridBitmapIntoFiles(fullBmp, batchFiles)
+                    } finally {
+                        fullBmp.recycle()
                     }
-                    if (destFiles[i].exists() && destFiles[i].length() > 1024) {
-                        saved += 1
-                    }
-                } finally {
-                    panel.recycle()
                 }
             }
-            saved
-        } finally {
-            fullBmp.recycle()
+            offset = batchEnd
         }
+        return totalSaved
     }
 
     private fun tryHfFluxSingleCover(
@@ -388,15 +550,11 @@ class SomniaCloudGenerator(
         destFile: File,
         variationSeed: Int
     ): Boolean {
-        val styled = "Enchanting warm children's bedtime storybook illustration, soft Pixar and Studio Ghibli watercolor gouache lighting, cozy twilight atmosphere, strictly no text, no letters: $prompt"
+        val styled = "Full-bleed edge-to-edge children's bedtime storybook illustration filling the entire frame, no white borders, no margins, soft Pixar and Studio Ghibli watercolor gouache lighting, strictly no text, no letters: $prompt"
         val imageBytes = callPublicFluxSpaces(styled, variationSeed) ?: return false
         val bmp = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size) ?: return false
         return try {
-            FileOutputStream(destFile).use { out ->
-                bmp.compress(Bitmap.CompressFormat.JPEG, 94, out)
-                out.flush()
-            }
-            destFile.exists() && destFile.length() > 1024
+            saveBorderlessJpeg(bmp, destFile, isGridPanel = false)
         } finally {
             bmp.recycle()
         }
@@ -552,9 +710,9 @@ class SomniaCloudGenerator(
             "Rich cinematic soft lighting, painterly texture, strictly zero text."
     }
 
-    private fun tryGeminiFourPanelGrid(
+    private fun tryGeminiParagraphScenes(
         storyTitle: String,
-        storyText: String,
+        scenes: List<StoryScene>,
         baseMotif: IllustrationMotif,
         destFiles: List<File>,
         geminiApiKey: String
@@ -564,41 +722,38 @@ class SomniaCloudGenerator(
             lastCoverErrorDetail = "Gemini API key is empty"
             return 0
         }
-        val prompt = buildGeminiStoryGridPrompt(storyTitle, storyText, baseMotif)
-        val imageBytes = callGeminiImageApi(prompt, cleanKey) ?: return 0
-        val fullBmp = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size) ?: return 0
-        return try {
-            val halfW = (fullBmp.width / 2).coerceAtLeast(1)
-            val halfH = (fullBmp.height / 2).coerceAtLeast(1)
-            val quadrants = listOf(
-                Pair(0, 0),
-                Pair(halfW, 0),
-                Pair(0, halfH),
-                Pair(halfW, halfH)
-            )
-            var saved = 0
-            for (i in destFiles.indices) {
-                if (i >= quadrants.size) break
-                val (x, y) = quadrants[i]
-                val cropW = minOf(halfW, fullBmp.width - x).coerceAtLeast(1)
-                val cropH = minOf(halfH, fullBmp.height - y).coerceAtLeast(1)
-                val panel = Bitmap.createBitmap(fullBmp, x, y, cropW, cropH)
-                try {
-                    FileOutputStream(destFiles[i]).use { out ->
-                        panel.compress(Bitmap.CompressFormat.JPEG, 94, out)
-                        out.flush()
+        var totalSaved = 0
+        var offset = 0
+        while (offset < scenes.size) {
+            val batchEnd = minOf(offset + 4, scenes.size)
+            val batchScenes = scenes.subList(offset, batchEnd)
+            val batchFiles = destFiles.subList(offset, batchEnd)
+            if (batchScenes.size == 1) {
+                val prompt = describeParagraphVisuals(storyTitle, batchScenes[0].excerpt, offset, scenes.size, baseMotif)
+                if (tryGeminiSingleCover(prompt, batchFiles[0], cleanKey)) {
+                    totalSaved += 1
+                }
+            } else {
+                val panelPrompts = batchScenes.mapIndexed { idx, sc ->
+                    val pos = listOf("top-left", "top-right", "bottom-left", "bottom-right")[idx]
+                    val snippet = sc.excerpt.replace(Regex("[\\u064B-\\u065F\\u0670]"), "").replace("\n", " ").trim().take(90)
+                    "$pos panel: $snippet"
+                }.joinToString("; ")
+                val prompt = "Seamless full-bleed 2x2 square grid with ZERO white borders, ZERO gutters, ZERO frames, ZERO text. " +
+                    "Warm cozy children's bedtime storybook watercolor gouache illustrations for \"$storyTitle\": $panelPrompts."
+                val imageBytes = callGeminiImageApi(prompt, cleanKey)
+                val fullBmp = imageBytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+                if (fullBmp != null) {
+                    try {
+                        totalSaved += splitGridBitmapIntoFiles(fullBmp, batchFiles)
+                    } finally {
+                        fullBmp.recycle()
                     }
-                    if (destFiles[i].exists() && destFiles[i].length() > 1024) {
-                        saved += 1
-                    }
-                } finally {
-                    panel.recycle()
                 }
             }
-            saved
-        } finally {
-            fullBmp.recycle()
+            offset = batchEnd
         }
+        return totalSaved
     }
 
     private fun tryGeminiSingleCover(
@@ -611,15 +766,11 @@ class SomniaCloudGenerator(
             lastCoverErrorDetail = "Gemini API key is empty"
             return false
         }
-        val styledPrompt = "Warm cozy children's bedtime storybook illustration, soft painterly gouache & watercolor lighting, no text, no letters: $prompt"
+        val styledPrompt = "Full-bleed edge-to-edge warm cozy children's bedtime storybook illustration, no white borders, no frames, soft painterly gouache & watercolor lighting, no text, no letters: $prompt"
         val imageBytes = callGeminiImageApi(styledPrompt, cleanKey) ?: return false
         val bmp = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size) ?: return false
         return try {
-            FileOutputStream(destFile).use { out ->
-                bmp.compress(Bitmap.CompressFormat.JPEG, 94, out)
-                out.flush()
-            }
-            destFile.exists() && destFile.length() > 1024
+            saveBorderlessJpeg(bmp, destFile, isGridPanel = false)
         } finally {
             bmp.recycle()
         }

@@ -1242,7 +1242,7 @@ class SomniaViewModel : ViewModel() {
         engine: CoverEngine = _state.value.selectedCoverEngine
     ): Int {
         val story = _state.value.stories.find { it.id == storyId } ?: return 0
-        val scenesToProcess = if (story.scenes.size >= 4) {
+        val scenesToProcess = if (!forceRegenerate && story.scenes.isNotEmpty()) {
             story.scenes
         } else {
             buildStoryScenes(story.title, story.text, story.illustration.motif).also { rebuilt ->
@@ -1273,7 +1273,7 @@ class SomniaViewModel : ViewModel() {
         )
         if (successCount > 0) {
             updateStoryById(storyId) { s ->
-                val baseScenes = if (s.scenes.size >= 4) s.scenes else scenesToProcess
+                val baseScenes = if (s.scenes.size == scenesToProcess.size) s.scenes else scenesToProcess
                 val updatedScenes = baseScenes.mapIndexed { idx, sc ->
                     val destFile = destFiles.getOrNull(idx)
                     if (destFile != null && destFile.exists() && destFile.length() > 512L) {

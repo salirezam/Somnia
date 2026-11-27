@@ -337,14 +337,15 @@ const val STORYBOOK_CARTOON_STYLE =
         "gentle rounded cute animal characters on mossy hills, peaceful nursery atmosphere, no text, no letters"
 
 fun buildStoryIllustrationPrompt(title: String, sceneExcerpt: String, sceneIndex: Int = 0, totalScenes: Int = 4): String {
-    val snippet = sceneExcerpt.take(140).replace("\n", " ").trim()
-    val stageHint = when (sceneIndex) {
-        0 -> "Scene 1 of $totalScenes: warm dusk opening scene by a silver brook introducing the character"
-        1 -> "Scene 2 of $totalScenes: curious nighttime journey climbing a mossy hill or floating on a soft cloud under constellations"
-        2 -> "Scene 3 of $totalScenes: magical forest encounter surrounded by glowing golden fireflies and a warm lantern"
-        else -> "Scene 4 of $totalScenes: final sleepy scene curled up peacefully fast asleep in a cozy nest under the crescent moon"
+    val snippet = sceneExcerpt.take(180).replace("\n", " ").trim()
+    val progress = if (totalScenes > 1) sceneIndex.toFloat() / (totalScenes - 1).toFloat() else 0f
+    val stageHint = when {
+        sceneIndex == 0 -> "Opening scene (${sceneIndex + 1} of $totalScenes): warm twilight introduction"
+        progress >= 0.85f -> "Closing scene (${sceneIndex + 1} of $totalScenes): peaceful sleepy ending under stars and crescent moon"
+        progress >= 0.5f -> "Scene ${sceneIndex + 1} of $totalScenes: magical glowing evening moment"
+        else -> "Scene ${sceneIndex + 1} of $totalScenes: gentle storybook adventure"
     }
-    return "$STORYBOOK_CARTOON_STYLE, $stageHint for story \"$title\": $snippet"
+    return "$STORYBOOK_CARTOON_STYLE, full-bleed edge-to-edge artwork with no white borders and no frames, $stageHint for story \"$title\": $snippet"
 }
 
 fun buildStoryScenes(
@@ -352,59 +353,68 @@ fun buildStoryScenes(
     storyText: String,
     baseMotif: IllustrationMotif = IllustrationMotif.SLEEPING_FOX
 ): List<StoryScene> {
-    val paragraphs = storyText
+    val rawParagraphs = storyText
         .split(Regex("\\n+"))
         .map { it.trim() }
         .filter { it.isNotEmpty() }
 
-    val targetSceneCount = 4
+    val maxScenes = 16
+
+    // Merge very short dialogue/exclamation lines into adjacent paragraphs so each scene has real visual content
+    val mergedParagraphs = mutableListOf<String>()
+    for (p in rawParagraphs) {
+        if (mergedParagraphs.isEmpty()) {
+            mergedParagraphs.add(p)
+        } else if (mergedParagraphs.last().length < 90) {
+            mergedParagraphs[mergedParagraphs.lastIndex] = mergedParagraphs.last() + " " + p
+        } else if (p.length < 55 && rawParagraphs.size > 6) {
+            mergedParagraphs[mergedParagraphs.lastIndex] = mergedParagraphs.last() + " " + p
+        } else {
+            mergedParagraphs.add(p)
+        }
+    }
 
     val chunks: List<String> = when {
-        paragraphs.size >= targetSceneCount -> {
-            val groupSize = (paragraphs.size + targetSceneCount - 1) / targetSceneCount
-            paragraphs.chunked(groupSize.coerceAtLeast(1))
-                .map { it.joinToString(" ") }
-                .take(targetSceneCount)
+        mergedParagraphs.size > maxScenes -> {
+            // Evenly group paragraphs into maxScenes buckets
+            val result = mutableListOf<String>()
+            for (i in 0 until maxScenes) {
+                val start = (i * mergedParagraphs.size) / maxScenes
+                val end = ((i + 1) * mergedParagraphs.size) / maxScenes
+                if (end > start) {
+                    result.add(mergedParagraphs.subList(start, end).joinToString(" "))
+                }
+            }
+            result
         }
+        mergedParagraphs.size >= 2 -> mergedParagraphs
         else -> {
+            // Single-paragraph story: split into up to 4 sentence groups
             val sentences = storyText
                 .split(Regex("(?<=[.!?؟…\\n])\\s+"))
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
-            if (sentences.size >= targetSceneCount) {
-                val groupSize = (sentences.size + targetSceneCount - 1) / targetSceneCount
+            if (sentences.size >= 2) {
+                val target = minOf(4, sentences.size)
+                val groupSize = (sentences.size + target - 1) / target
                 sentences.chunked(groupSize.coerceAtLeast(1))
                     .map { it.joinToString(" ") }
-                    .take(targetSceneCount)
             } else {
-                val words = storyText.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-                if (words.size >= targetSceneCount) {
-                    val groupSize = (words.size + targetSceneCount - 1) / targetSceneCount
-                    words.chunked(groupSize.coerceAtLeast(1))
-                        .map { it.joinToString(" ") }
-                        .take(targetSceneCount)
-                } else {
-                    List(targetSceneCount) { storyText.ifBlank { title } }
-                }
+                listOf(storyText.ifBlank { title })
             }
         }
     }
 
-    val paddedChunks = if (chunks.size < targetSceneCount) {
-        chunks + List(targetSceneCount - chunks.size) { chunks.lastOrNull() ?: storyText }
-    } else {
-        chunks.take(targetSceneCount)
-    }
-
+    val finalChunks = if (chunks.isEmpty()) listOf(storyText.ifBlank { title }) else chunks
     val motifs = IllustrationMotif.entries
     val startOrdinal = baseMotif.ordinal
 
-    return paddedChunks.mapIndexed { idx, chunk ->
+    return finalChunks.mapIndexed { idx, chunk ->
         val motif = motifs[(startOrdinal + idx) % motifs.size]
         StoryScene(
             index = idx,
             excerpt = chunk,
-            prompt = buildStoryIllustrationPrompt(title, chunk, idx, paddedChunks.size),
+            prompt = buildStoryIllustrationPrompt(title, chunk, idx, finalChunks.size),
             motif = motif
         )
     }
