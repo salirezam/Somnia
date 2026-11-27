@@ -1865,8 +1865,8 @@ class SomniaCloudGenerator(
                 }
             }
 
-            // 2. Split story into chunks <= 650 chars so it stays safely below max_text (800)
-            val chunks = splitTextIntoChunks(storyText, maxChars = 650)
+            // 2. Split story into smaller chunks (<= 220 chars) so every request finishes well under Cloudflare's 100s proxy timeout
+            val chunks = splitTextIntoChunks(storyText, maxChars = 220)
             if (chunks.isEmpty() || cancelToken?.isCancelled == true) return false
 
             // 3. Synthesize chunks
@@ -1970,6 +1970,7 @@ class SomniaCloudGenerator(
                 put("voice", voice)
                 put("pace", 1.0)
                 put("mode", "split")
+                put("format", "wav")
             }
             conn.outputStream.use { out ->
                 out.write(payload.toString().toByteArray(Charsets.UTF_8))
