@@ -357,6 +357,7 @@ fun SomniaApp(
                     uiLanguage = state.uiLanguage,
                     isPlaying = state.isPlaying,
                     isGenerating = activeStory.id in state.generatingStoryIds,
+                    generationProgress = state.generationProgressByStory[activeStory.id],
                     elapsedSeconds = state.elapsedSeconds,
                     totalDurationSeconds = state.effectiveTotalSeconds,
                     sleepTimerMinutes = state.sleepTimerMinutes,
@@ -1170,6 +1171,7 @@ private fun NowPlayingSheet(
     uiLanguage: StoryLanguage,
     isPlaying: Boolean,
     isGenerating: Boolean,
+    generationProgress: GenerationProgress? = null,
     elapsedSeconds: Int,
     totalDurationSeconds: Int,
     sleepTimerMinutes: Int?,
@@ -1747,23 +1749,78 @@ private fun NowPlayingSheet(
         }
 
         if (isGenerating) {
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            val playerHostView = LocalView.current
+            DisposableEffect(Unit) {
+                playerHostView.keepScreenOn = true
+                onDispose { playerHostView.keepScreenOn = false }
+            }
+            val isCoverGen = generationProgress?.isCover == true
+            Spacer(modifier = Modifier.height(14.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .border(1.dp, colors.accent.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                    .background(colors.surface)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
-                Text(
-                    text = if (isFa) "در حال ساخت خودکار صدا..." else "Generating audio...",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.accent
-                )
-                TextButton(
-                    onClick = { onCancelGeneration(story.id) }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    val statusLabel = if (generationProgress != null && generationProgress.total > 0) {
+                        val pct = ((generationProgress.completed.toFloat() / generationProgress.total.toFloat()) * 100f)
+                            .toInt().coerceIn(0, 100)
+                        val doneStr = generationProgress.completed.toLocalizedDigits(uiLanguage)
+                        val totalStr = generationProgress.total.toLocalizedDigits(uiLanguage)
+                        val pctStr = pct.toLocalizedDigits(uiLanguage)
+                        if (isCoverGen) {
+                            if (isFa) "تصویر $doneStr از $totalStr ($pctStr٪)" else "Image $doneStr / $totalStr ($pctStr%)"
+                        } else {
+                            if (isFa) "بخش $doneStr از $totalStr ($pctStr٪)" else "Chunk $doneStr / $totalStr ($pctStr%)"
+                        }
+                    } else {
+                        if (isCoverGen) {
+                            if (isFa) "در حال ساخت تصاویر..." else "Generating illustrations..."
+                        } else {
+                            if (isFa) "در حال آماده‌سازی صدا..." else "Preparing audio..."
+                        }
+                    }
                     Text(
-                        text = if (isFa) "✕ لغو عملیات" else "✕ Cancel",
+                        text = statusLabel,
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.error
+                        color = colors.accent
+                    )
+                    TextButton(
+                        onClick = { onCancelGeneration(story.id) }
+                    ) {
+                        Text(
+                            text = if (isFa) "✕ لغو" else "✕ Cancel",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                if (generationProgress != null && generationProgress.total > 0) {
+                    LinearProgressIndicator(
+                        progress = { (generationProgress.completed.toFloat() / generationProgress.total.toFloat()).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = colors.accent,
+                        trackColor = colors.divider
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = colors.accent,
+                        trackColor = colors.divider
                     )
                 }
             }
