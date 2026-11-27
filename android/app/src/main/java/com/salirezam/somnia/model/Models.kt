@@ -82,6 +82,13 @@ enum class CoverEngine(
     val descFa: String,
     val descEn: String
 ) {
+    HF_FLUX_FREE(
+        key = "hf_flux_free",
+        labelFa = "هوش مصنوعی رایگان FLUX (بدون کلید API)",
+        labelEn = "Free FLUX AI Storybook (No API Key)",
+        descFa = "ساخت ۴ تصویر قصه‌گوی باکیفیت با مدل FLUX.1-schnell رایگان و بدون نیاز به کلید API",
+        descEn = "High-quality 4-scene storybook art via free public FLUX.1-schnell Spaces (no key needed)"
+    ),
     GEMINI_IMAGE(
         key = "gemini_image",
         labelFa = "تصویرساز هوشمند جمینای (Gemini Image)",

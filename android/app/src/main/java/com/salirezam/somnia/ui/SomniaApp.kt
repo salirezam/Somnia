@@ -1776,6 +1776,7 @@ private fun NowPlayingSheet(
                         CoverEngine.entries.forEach { engine ->
                             val isSelected = engine == chosenCoverEngine
                             val engineIcon = when (engine) {
+                                CoverEngine.HF_FLUX_FREE -> Icons.Outlined.Bolt
                                 CoverEngine.GEMINI_IMAGE -> Icons.Outlined.AutoAwesome
                                 CoverEngine.SOMNIA_CARTOON -> Icons.Outlined.Palette
                                 CoverEngine.POLLINATIONS_AI -> Icons.Outlined.Image

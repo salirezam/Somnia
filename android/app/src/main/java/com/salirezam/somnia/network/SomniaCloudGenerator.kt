@@ -94,6 +94,15 @@ class SomniaCloudGenerator(
         lastCoverErrorDetail = null
         if (scenes.isEmpty() || destFiles.size < scenes.size) return@withContext 0
         when (engine) {
+            CoverEngine.HF_FLUX_FREE -> {
+                tryHfFluxFourPanelGrid(
+                    storyTitle = storyTitle,
+                    storyText = storyText,
+                    baseMotif = baseMotif,
+                    destFiles = destFiles.take(scenes.size),
+                    variationSeed = variationSeed
+                )
+            }
             CoverEngine.GEMINI_IMAGE -> {
                 tryGeminiFourPanelGrid(
                     storyTitle = storyTitle,
@@ -140,6 +149,11 @@ class SomniaCloudGenerator(
     ): Boolean = withContext(Dispatchers.IO) {
         try {
             when (engine) {
+                CoverEngine.HF_FLUX_FREE -> tryHfFluxSingleCover(
+                    prompt = prompt,
+                    destFile = destFile,
+                    variationSeed = variationSeed + sceneIndex * 101
+                )
                 CoverEngine.GEMINI_IMAGE -> tryGeminiSingleCover(
                     prompt = prompt,
                     destFile = destFile,
@@ -162,6 +176,219 @@ class SomniaCloudGenerator(
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun tryHfFluxFourPanelGrid(
+        storyTitle: String,
+        storyText: String,
+        baseMotif: IllustrationMotif,
+        destFiles: List<File>,
+        variationSeed: Int
+    ): Int {
+        val prompt = buildFluxStoryGridPrompt(storyTitle, storyText, baseMotif)
+        val imageBytes = callPublicFluxSpaces(prompt, variationSeed) ?: return 0
+        val fullBmp = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size) ?: return 0
+        return try {
+            val halfW = (fullBmp.width / 2).coerceAtLeast(1)
+            val halfH = (fullBmp.height / 2).coerceAtLeast(1)
+            val quadrants = listOf(
+                Pair(0, 0),
+                Pair(halfW, 0),
+                Pair(0, halfH),
+                Pair(halfW, halfH)
+            )
+            var saved = 0
+            for (i in destFiles.indices) {
+                if (i >= quadrants.size) break
+                val (x, y) = quadrants[i]
+                val cropW = minOf(halfW, fullBmp.width - x).coerceAtLeast(1)
+                val cropH = minOf(halfH, fullBmp.height - y).coerceAtLeast(1)
+                val panel = Bitmap.createBitmap(fullBmp, x, y, cropW, cropH)
+                try {
+                    FileOutputStream(destFiles[i]).use { out ->
+                        panel.compress(Bitmap.CompressFormat.JPEG, 94, out)
+                        out.flush()
+                    }
+                    if (destFiles[i].exists() && destFiles[i].length() > 1024) {
+                        saved += 1
+                    }
+                } finally {
+                    panel.recycle()
+                }
+            }
+            saved
+        } finally {
+            fullBmp.recycle()
+        }
+    }
+
+    private fun tryHfFluxSingleCover(
+        prompt: String,
+        destFile: File,
+        variationSeed: Int
+    ): Boolean {
+        val styled = "Enchanting warm children's bedtime storybook illustration, soft Pixar and Studio Ghibli watercolor gouache lighting, cozy twilight atmosphere, strictly no text, no letters: $prompt"
+        val imageBytes = callPublicFluxSpaces(styled, variationSeed) ?: return false
+        val bmp = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size) ?: return false
+        return try {
+            FileOutputStream(destFile).use { out ->
+                bmp.compress(Bitmap.CompressFormat.JPEG, 94, out)
+                out.flush()
+            }
+            destFile.exists() && destFile.length() > 1024
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    private fun callPublicFluxSpaces(prompt: String, variationSeed: Int): ByteArray? {
+        data class FluxSpaceSpec(val baseUrl: String, val hasGuidanceScale: Boolean, val steps: Int)
+        val spaces = listOf(
+            FluxSpaceSpec("https://black-forest-labs-flux-1-schnell.hf.space", false, 4),
+            FluxSpaceSpec("https://evalstate-flux1-schnell.hf.space", false, 4),
+            FluxSpaceSpec("https://multimodalart-flux-1-merged.hf.space", true, 8)
+        )
+        val seed = ((prompt.hashCode() and 0x7fffffff) + variationSeed).coerceAtLeast(1) % 2_000_000_000
+
+        for (space in spaces) {
+            try {
+                val randomIp = "${11 + Random().nextInt(200)}.${1 + Random().nextInt(250)}.${1 + Random().nextInt(250)}.${1 + Random().nextInt(250)}"
+                val dataArray = JSONArray().apply {
+                    put(prompt)
+                    put(seed)
+                    put(false) // randomize_seed
+                    put(1024)  // width
+                    put(1024)  // height
+                    if (space.hasGuidanceScale) put(3.5)
+                    put(space.steps)
+                }
+                val payload = JSONObject().put("data", dataArray).toString()
+
+                val postConn = (URL("${space.baseUrl}/gradio_api/call/infer").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 20_000
+                    readTimeout = 30_000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    setRequestProperty("User-Agent", "Mozilla/5.0")
+                    setRequestProperty("X-Forwarded-For", randomIp)
+                }
+                postConn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+
+                val postCode = postConn.responseCode
+                val postResp = (if (postCode in 200..299) postConn.inputStream else postConn.errorStream)?.use {
+                    BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText()
+                }.orEmpty()
+                if (postCode !in 200..299) {
+                    lastCoverErrorDetail = "FLUX POST HTTP $postCode (${space.baseUrl.removePrefix("https://")})"
+                    continue
+                }
+                val eventId = JSONObject(postResp).optString("event_id", "")
+                if (eventId.isBlank()) continue
+
+                // Read SSE stream for completion image URL
+                val sseConn = (URL("${space.baseUrl}/gradio_api/call/infer/$eventId").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 20_000
+                    readTimeout = 90_000
+                    setRequestProperty("Accept", "text/event-stream")
+                    setRequestProperty("User-Agent", "Mozilla/5.0")
+                    setRequestProperty("X-Forwarded-For", randomIp)
+                }
+                if (sseConn.responseCode !in 200..299) {
+                    lastCoverErrorDetail = "FLUX SSE HTTP ${sseConn.responseCode}"
+                    continue
+                }
+
+                var imageUrl: String? = null
+                var currentEvent = ""
+                BufferedReader(InputStreamReader(sseConn.inputStream, Charsets.UTF_8)).use { reader ->
+                    var line = reader.readLine()
+                    while (line != null) {
+                        when {
+                            line.startsWith("event:") -> currentEvent = line.removePrefix("event:").trim()
+                            line.startsWith("data:") -> {
+                                val dataStr = line.removePrefix("data:").trim()
+                                if (currentEvent == "error") {
+                                    lastCoverErrorDetail = "FLUX Space busy: ${dataStr.take(100)}"
+                                    break
+                                }
+                                if (currentEvent == "complete" && dataStr.startsWith("[")) {
+                                    val arr = JSONArray(dataStr)
+                                    val first = arr.optJSONObject(0)
+                                    val urlStr = first?.optString("url", "")
+                                        ?.ifBlank {
+                                            val p = first.optString("path", "")
+                                            if (p.isNotBlank()) "${space.baseUrl}/gradio_api/file=$p" else ""
+                                        }
+                                    if (!urlStr.isNullOrBlank()) {
+                                        imageUrl = urlStr
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                        line = reader.readLine()
+                    }
+                }
+
+                val targetUrl = imageUrl ?: continue
+                val imgConn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 20_000
+                    readTimeout = 45_000
+                    setRequestProperty("User-Agent", "Mozilla/5.0")
+                }
+                if (imgConn.responseCode in 200..299) {
+                    val bytes = imgConn.inputStream.use { it.readBytes() }
+                    if (bytes.size > 2048) {
+                        lastCoverErrorDetail = null
+                        return bytes
+                    }
+                }
+            } catch (e: Exception) {
+                lastCoverErrorDetail = e.localizedMessage ?: e.javaClass.simpleName
+            }
+        }
+        return null
+    }
+
+    private fun buildFluxStoryGridPrompt(
+        storyTitle: String,
+        storyText: String,
+        baseMotif: IllustrationMotif
+    ): String {
+        val textLower = "$storyTitle $storyText".lowercase()
+        val heroDesc = when {
+            textLower.contains("خرگوش") || textLower.contains("bunny") || textLower.contains("rabbit") ->
+                "an adorable cream-white little bunny with long soft ears"
+            textLower.contains("خرس") || textLower.contains("bear") ->
+                "a cozy little brown bear cub wearing a warm knitted scarf"
+            textLower.contains("جغد") || textLower.contains("owl") ->
+                "a gentle silver-feathered baby owl holding a tiny golden lantern"
+            textLower.contains("روباه") || textLower.contains("fox") ->
+                "a cute little woodland fox with a fluffy white-tipped tail"
+            textLower.contains("گربه") || textLower.contains("cat") || textLower.contains("پیشی") ->
+                "a fluffy little sleepy kitten with warm golden eyes"
+            textLower.contains("ستاره") || textLower.contains("ماه") || textLower.contains("star") ->
+                "a magical glowing little star traveler floating in the night sky"
+            textLower.contains("پرنده") || textLower.contains("گنجشک") || textLower.contains("bird") ->
+                "a tiny warm-feathered little songbird in a cozy nest"
+            else -> when (baseMotif) {
+                IllustrationMotif.SILVER_BUNNY -> "an adorable cream-white little bunny with long soft ears"
+                IllustrationMotif.MOON_BEAR -> "a cozy little brown bear cub wearing a warm knitted scarf"
+                IllustrationMotif.STARLIGHT_OWL -> "a gentle silver-feathered baby owl with a golden lantern"
+                IllustrationMotif.SLEEPING_FOX -> "a cute little woodland fox with a fluffy white-tipped tail"
+            }
+        }
+        return "Edge-to-edge 2x2 four-panel square grid (no white borders, no frames, no text, no letters) " +
+            "of lush, heartwarming children's bedtime storybook illustrations in Pixar and Studio Ghibli watercolor gouache style, " +
+            "featuring $heroDesc across 4 sequential twilight scenes: " +
+            "top-left panel sitting peacefully beside a shimmering forest stream at golden sunset; " +
+            "top-right panel gazing up in wonder at glowing golden constellations and soft clouds in a deep midnight-blue sky; " +
+            "bottom-left panel surrounded by warm magical fireflies in an enchanted meadow; " +
+            "bottom-right panel curled up fast asleep in a cozy glowing mossy bed under twinkling stars. " +
+            "Rich cinematic soft lighting, painterly texture, strictly zero text."
     }
 
     private fun tryGeminiFourPanelGrid(

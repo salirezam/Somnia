@@ -473,6 +473,7 @@ class SomniaViewModelTest {
 
     @Test
     fun geminiImageCoverEngineResolutionAndPromptWork() {
+        assertEquals(CoverEngine.HF_FLUX_FREE, CoverEngine.fromKey("hf_flux_free"))
         assertEquals(CoverEngine.GEMINI_IMAGE, CoverEngine.fromKey("gemini_image"))
         val prompt = com.salirezam.somnia.network.SomniaCloudGenerator.buildGeminiStoryGridPrompt(
             storyTitle = "خرگوش نقره‌ای",
