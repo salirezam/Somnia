@@ -15,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -4554,33 +4555,17 @@ private fun FullScreenStorybookDialog(
         0f
     }
 
-    val config = LocalConfiguration.current
-    val artSizeDp = minOf(config.screenWidthDp - 24, (config.screenHeightDp * 0.48f).toInt())
-        .coerceIn(220, 460).dp
-    val fullArtPx = with(LocalDensity.current) { artSizeDp.roundToPx().coerceAtLeast(512) }
-
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
+            decorFitsSystemWindows = true
         )
     ) {
         val dialogView = LocalView.current
         DisposableEffect(isPlaying) {
             dialogView.keepScreenOn = isPlaying
             onDispose { dialogView.keepScreenOn = false }
-        }
-
-        // Preload all scene images at full-screen resolution on IO so transitions never stutter audio
-        LaunchedEffect(story.id, story.scenes, fullArtPx) {
-            story.scenes.forEach { sc ->
-                val path = sc.localImagePath
-                    ?: if (sc.index == 0) story.illustration.localImagePath else null
-                if (path != null) {
-                    CoverBitmapCache.loadOrGet(path, fullArtPx)
-                }
-            }
         }
 
         val textScrollState = rememberScrollState()
@@ -4643,176 +4628,190 @@ private fun FullScreenStorybookDialog(
             modifier = Modifier.fillMaxSize(),
             color = colors.background
         ) {
-            Column(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
-                // Top Bar: Story title, scene badge, close button
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = story.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val sceneNumStr = (currentScene.index + 1).toLocalizedDigits(uiLanguage)
-                        val totalScenesStr = sceneCount.toLocalizedDigits(uiLanguage)
-                        Text(
-                            text = if (isFa) "صحنه $sceneNumStr از $totalScenesStr" else "Scene $sceneNumStr of $totalScenesStr",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.accent
-                        )
-                    }
-                    IconButton(onClick = onDismiss) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = if (isFa) "بستن" else "Close",
-                            tint = colors.textPrimary
-                        )
-                    }
-                }
+                val dynamicArtSize = minOf(maxWidth - 8.dp, maxHeight * 0.42f).coerceIn(180.dp, 400.dp)
+                val fullArtPx = with(LocalDensity.current) { dynamicArtSize.roundToPx().coerceAtLeast(384) }
 
-                Spacer(modifier = Modifier.height(6.dp))
-
-                // Full-width big picture with automatic smooth crossfade
-                Crossfade(
-                    targetState = currentScene,
-                    animationSpec = tween(durationMillis = 700),
-                    label = "FullScreenSceneCrossfade"
-                ) { sceneToShow ->
-                    StoryIllustrationArtwork(
-                        motif = sceneToShow.motif,
-                        size = artSizeDp,
-                        cornerRadius = 24.dp,
-                        localImagePath = sceneToShow.localImagePath
-                            ?: if (sceneToShow.index == 0) story.illustration.localImagePath else null
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // Live highlighted storybook text below the picture
-                CompositionLocalProvider(
-                    LocalLayoutDirection provides if (storyIsRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(colors.surface.copy(alpha = 0.72f))
-                            .border(1.dp, colors.divider, RoundedCornerShape(18.dp))
-                            .padding(horizontal = 16.dp, vertical = 14.dp)
-                            .verticalScroll(textScrollState)
-                    ) {
-                        Text(
-                            text = highlightedText,
-                            style = MaterialTheme.typography.bodyLarge.copy(
-                                fontSize = 19.sp,
-                                lineHeight = 34.sp
-                            ),
-                            textAlign = if (storyIsRtl) TextAlign.Right else TextAlign.Left,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Seek slider + timestamps
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 6.dp)
-                    ) {
-                        Slider(
-                            value = fraction,
-                            onValueChange = onSeekFraction,
-                            colors = SliderDefaults.colors(
-                                thumbColor = colors.accent,
-                                activeTrackColor = colors.accent,
-                                inactiveTrackColor = colors.divider
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = formatSeconds(elapsedSeconds, uiLanguage),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary
-                            )
-                            Text(
-                                text = formatSeconds(safeTotal, uiLanguage),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary
-                            )
+                LaunchedEffect(story.id, story.scenes, fullArtPx) {
+                    story.scenes.forEach { sc ->
+                        val path = sc.localImagePath
+                            ?: if (sc.index == 0) story.illustration.localImagePath else null
+                        if (path != null) {
+                            CoverBitmapCache.loadOrGet(path, fullArtPx)
                         }
                     }
+                }
 
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    // Playback controls matching the Story Player page: -5s, Play/Pause, +5s
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    // Top Bar: Story title, scene badge, close button
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 10.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(
-                            onClick = { onSeekBy(-5) },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Replay5,
-                                contentDescription = if (isFa) "۵ ثانیه قبل" else "Back 5 seconds",
-                                tint = colors.textSecondary,
-                                modifier = Modifier.size(28.dp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = story.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val sceneNumStr = (currentScene.index + 1).toLocalizedDigits(uiLanguage)
+                            val totalScenesStr = sceneCount.toLocalizedDigits(uiLanguage)
+                            Text(
+                                text = if (isFa) "صحنه $sceneNumStr از $totalScenesStr" else "Scene $sceneNumStr of $totalScenesStr",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.accent
                             )
                         }
+                        IconButton(onClick = onDismiss) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = if (isFa) "بستن" else "Close",
+                                tint = colors.textPrimary
+                            )
+                        }
+                    }
 
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    // Big picture sized dynamically to always leave room for text + controls
+                    Crossfade(
+                        targetState = currentScene,
+                        animationSpec = tween(durationMillis = 700),
+                        label = "FullScreenSceneCrossfade"
+                    ) { sceneToShow ->
+                        StoryIllustrationArtwork(
+                            motif = sceneToShow.motif,
+                            size = dynamicArtSize,
+                            cornerRadius = 22.dp,
+                            localImagePath = sceneToShow.localImagePath
+                                ?: if (sceneToShow.index == 0) story.illustration.localImagePath else null
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Live highlighted storybook text (fills remaining middle space)
+                    CompositionLocalProvider(
+                        LocalLayoutDirection provides if (storyIsRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+                    ) {
                         Box(
                             modifier = Modifier
-                                .size(72.dp)
-                                .clip(CircleShape)
-                                .background(colors.accent)
-                                .clickable(onClick = onPlayPause),
-                            contentAlignment = Alignment.Center
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(colors.surface.copy(alpha = 0.72f))
+                                .border(1.dp, colors.divider, RoundedCornerShape(16.dp))
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .verticalScroll(textScrollState)
                         ) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                                contentDescription = if (isPlaying) "Pause" else "Play",
-                                tint = colors.onAccent,
-                                modifier = Modifier.size(34.dp)
+                            Text(
+                                text = highlightedText,
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontSize = 18.sp,
+                                    lineHeight = 31.sp
+                                ),
+                                textAlign = if (storyIsRtl) TextAlign.Right else TextAlign.Left,
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
+                    }
 
-                        IconButton(
-                            onClick = { onSeekBy(5) },
-                            modifier = Modifier.size(48.dp)
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    // Bottom seek slider + timestamps + playback controls (guaranteed visible)
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Forward5,
-                                contentDescription = if (isFa) "۵ ثانیه بعد" else "Forward 5 seconds",
-                                tint = colors.textSecondary,
-                                modifier = Modifier.size(28.dp)
+                            Slider(
+                                value = fraction,
+                                onValueChange = onSeekFraction,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = colors.accent,
+                                    activeTrackColor = colors.accent,
+                                    inactiveTrackColor = colors.divider
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(32.dp)
                             )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = formatSeconds(elapsedSeconds, uiLanguage),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary
+                                )
+                                Text(
+                                    text = formatSeconds(safeTotal, uiLanguage),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp)
+                        ) {
+                            IconButton(
+                                onClick = { onSeekBy(-5) },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Replay5,
+                                    contentDescription = if (isFa) "۵ ثانیه قبل" else "Back 5 seconds",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.accent)
+                                    .clickable(onClick = onPlayPause),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                                    contentDescription = if (isPlaying) "Pause" else "Play",
+                                    tint = colors.onAccent,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = { onSeekBy(5) },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Forward5,
+                                    contentDescription = if (isFa) "۵ ثانیه بعد" else "Forward 5 seconds",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
                         }
                     }
                 }
