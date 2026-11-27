@@ -1174,7 +1174,7 @@ class SomniaCloudGenerator(
             )
 
             VoiceEngine.CILLA_MINI_LOCAL -> localCillaEngine?.synthesizeStory(
-                storyText = vocalizedStoryText,
+                storyText = storyText,
                 voiceSampleFile = voiceSampleFile,
                 destAudioFile = destAudioFile,
                 cancellationToken = cancellationToken

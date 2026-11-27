@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 
-BUNDLE_VERSION = 2
+BUNDLE_VERSION = 3
 ENCODER_FRAMES = 64  # 64 * 1920 = 122,880 samples = 5.12 seconds at 24 kHz
 
 
@@ -123,7 +123,10 @@ def make_onnx_kv_cache_backend():
 
 
 def patch_attention_for_onnx(module: Any) -> int:
+    import types
+    import torch
     from pocket_tts.modules.attention import StreamingMultiheadAttention
+    from pocket_tts.modules.conv import StreamingConv1d, StreamingConvTranspose1d
 
     backend_cls = make_onnx_kv_cache_backend()
     count = 0
@@ -131,6 +134,44 @@ def patch_attention_for_onnx(module: Any) -> int:
         if isinstance(m, StreamingMultiheadAttention):
             m._cache_backend = backend_cls(m.num_kv_heads, m.dim_per_head)
             count += 1
+        elif isinstance(m, StreamingConv1d):
+            # Replace in-place state["previous"][:] = ... with out-of-place dict assignment for ONNX tracing
+            def _onnx_conv1d_forward(self_m, x: torch.Tensor, model_state=None):
+                B, C, T = x.shape
+                state = self_m.init_state(B, 0) if model_state is None else self_m.get_state(model_state)
+                prev = state["previous"]
+                TP = prev.shape[-1]
+                if TP and self_m.pad_mode == "replicate":
+                    init = x[..., :1]
+                    prev = torch.where(state["first"].view(-1, 1, 1), init, prev)
+                if TP:
+                    x = torch.cat([prev, x], dim=-1)
+                y = self_m.conv(x)
+                if TP:
+                    state["previous"] = x[..., -TP:]
+                    if self_m.pad_mode == "replicate":
+                        state["first"] = torch.zeros_like(state["first"])
+                return y
+
+            m.forward = types.MethodType(_onnx_conv1d_forward, m)
+        elif isinstance(m, StreamingConvTranspose1d):
+            # Replace in-place layer_state[:] = for_partial with out-of-place dict assignment for ONNX tracing
+            def _onnx_convtr1d_forward(self_m, x: torch.Tensor, mimi_state):
+                st = self_m.get_state(mimi_state)
+                layer_state = st["partial"]
+                y = self_m.convtr(x)
+                PT = layer_state.shape[-1]
+                if PT > 0:
+                    y_head = y[..., :PT] + layer_state
+                    y_mid = y[..., PT:-PT]
+                    for_partial = y[..., -PT:]
+                    if self_m.convtr.bias is not None:
+                        for_partial = for_partial - self_m.convtr.bias[:, None]
+                    st["partial"] = for_partial
+                    y = torch.cat([y_head, y_mid], dim=-1)
+                return y
+
+            m.forward = types.MethodType(_onnx_convtr1d_forward, m)
     return count
 
 
@@ -542,19 +583,23 @@ def main() -> int:
     dec_state_names, dec_state_tensors = flatten_state_dict(init_dec_state, prefix="state")
     dec_out_state_names = [f"out_{n}" for n in dec_state_names]
 
+    mimi_steps_per_latent = int(round(mimi.encoder_frame_rate / mimi.frame_rate))
+    print(f"[INFO] mimi_steps_per_latent = {mimi_steps_per_latent}")
+
     class MimiDecoderWrapper(nn.Module):
-        def __init__(self, mimi_mod: nn.Module, emb_std: torch.Tensor, emb_mean: torch.Tensor, template_state: Any):
+        def __init__(self, mimi_mod: nn.Module, emb_std: torch.Tensor, emb_mean: torch.Tensor, template_state: Any, steps_per_lat: int):
             super().__init__()
             self.mimi = mimi_mod
             self.register_buffer("emb_std", emb_std.clone())
             self.register_buffer("emb_mean", emb_mean.clone())
             self.template_state = template_state
+            self.steps_per_lat = steps_per_lat
 
         def forward(self, latent: torch.Tensor, *flat_states: torch.Tensor):
             state = unflatten_state_dict(self.template_state, [t.clone() for t in flat_states])
             denorm = latent * self.emb_std + self.emb_mean
             wav = self.mimi.decode_from_latent(denorm, state)
-            increment_steps(self.mimi, state, increment=latent.shape[1])
+            increment_steps(self.mimi, state, increment=self.steps_per_lat * latent.shape[1])
             _, out_tensors = flatten_state_dict(state, prefix="state")
             return (wav, *out_tensors)
 
@@ -567,7 +612,7 @@ def main() -> int:
     dummy_latent = torch.zeros(1, 1, latent_dim, dtype=torch.float32)
     with torch.no_grad():
         torch.onnx.export(
-            MimiDecoderWrapper(mimi, flow_lm.emb_std, flow_lm.emb_mean, init_dec_state).eval(),
+            MimiDecoderWrapper(mimi, flow_lm.emb_std, flow_lm.emb_mean, init_dec_state, mimi_steps_per_latent).eval(),
             (dummy_latent, *dec_state_tensors),
             str(out_dir / "mimi_decoder.onnx"),
             opset_version=args.opset,

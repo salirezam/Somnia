@@ -111,11 +111,14 @@ class SentencePieceUnigramTokenizer(
     }
 
     companion object {
+        private val DIACRITICS_REGEX = Regex("[\\u064B-\\u065F\\u0670\\u0640]")
+
         fun normalizePersianForCilla(text: String): String {
             return text
-                .replace('\u064A', '\u06CC') // Arabic Yeh -> Persian Yeh (ی)
-                .replace('\u0643', '\u06A9') // Arabic Kaf -> Persian Kaf (ک)
-                .replace('\u0629', '\u0647') // Teh Marbuta -> Heh
+                .replace(DIACRITICS_REGEX, "") // Cilla-Mini SentencePiece vocab has no vowel diacritics
+                .replace('\u064A', '\u06CC')   // Arabic Yeh -> Persian Yeh (ی)
+                .replace('\u0643', '\u06A9')   // Arabic Kaf -> Persian Kaf (ک)
+                .replace('\u0629', '\u0647')   // Teh Marbuta -> Heh
                 .replace('\u00A0', ' ')
                 .replace(Regex("\\s+"), " ")
                 .trim()

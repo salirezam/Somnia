@@ -1,5 +1,5 @@
 {
-  "bundle_version": 2,
+  "bundle_version": 3,
   "model_repo": "mehdi-hf/cilla-mini",
   "sample_rate": 24000,
   "frame_size": 1920,
