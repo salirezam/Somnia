@@ -1,8 +1,11 @@
 package com.salirezam.somnia.ui
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.salirezam.somnia.data.SomniaStorage
+import com.salirezam.somnia.local.CillaModelStatus
+import com.salirezam.somnia.local.LocalCillaMiniEngine
 import com.salirezam.somnia.model.CoverEngine
 import com.salirezam.somnia.model.IllustrationMotif
 import com.salirezam.somnia.model.Playlist
@@ -56,6 +59,8 @@ data class SomniaUiState(
     val geminiApiKey: String = "",
     val raaviServerUrl: String = "https://raavi-alireza.duckdns.org",
     val raaviTimeoutSeconds: Int = 300,
+    val cillaModelBundleUrl: String = "",
+    val cillaModelStatus: CillaModelStatus = CillaModelStatus(),
     val isVocalizingText: Boolean = false,
     val lastGenerationMessage: String? = null,
     val generatingStoryIds: Set<String> = emptySet(),
@@ -91,6 +96,7 @@ class SomniaViewModel : ViewModel() {
     val state: StateFlow<SomniaUiState> = _state.asStateFlow()
     private var storage: SomniaStorage? = null
     private val cloudGenerator = SomniaCloudGenerator()
+    private var localCillaEngine: LocalCillaMiniEngine? = null
     private val activeGenerationJobs = java.util.concurrent.ConcurrentHashMap<String, Pair<Job, CancellationToken>>()
 
     fun attachStorage(somniaStorage: SomniaStorage) {
@@ -100,6 +106,14 @@ class SomniaViewModel : ViewModel() {
         if (loaded != null) {
             _state.value = loaded
         }
+        // Initialize on-device Cilla-Mini ONNX engine and unpack bundled assets if present
+        somniaStorage.copyCillaModelsFromAssetsIfPresent()
+        val cillaEngine = LocalCillaMiniEngine(
+            modelsDir = somniaStorage.cillaModelsDir,
+            voiceCacheDir = somniaStorage.cillaVoiceCacheDir
+        )
+        localCillaEngine = cillaEngine
+        _state.update { it.copy(cillaModelStatus = cillaEngine.inspectStatus()) }
         // Ensure every story has all 4 scenes and generate all missing scene covers first
         viewModelScope.launch {
             for (story in _state.value.stories) {
@@ -850,6 +864,84 @@ class SomniaViewModel : ViewModel() {
         updateAndPersist { it.copy(raaviTimeoutSeconds = safeSeconds) }
     }
 
+    fun setCillaModelBundleUrl(url: String) {
+        updateAndPersist { it.copy(cillaModelBundleUrl = url.trim()) }
+    }
+
+    fun refreshCillaModelStatus() {
+        val status = localCillaEngine?.inspectStatus() ?: return
+        _state.update { it.copy(cillaModelStatus = status) }
+    }
+
+    fun importCillaModelZip(uri: Uri, onResult: (Boolean, String) -> Unit) {
+        val somniaStorage = storage
+        val engine = localCillaEngine
+        if (somniaStorage == null || engine == null) {
+            onResult(false, "Storage not ready")
+            return
+        }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val res = somniaStorage.importCillaModelZip(uri, engine)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                res.fold(
+                    onSuccess = { status ->
+                        _state.update { it.copy(cillaModelStatus = status) }
+                        val isFa = _state.value.uiLanguage == StoryLanguage.FA
+                        val mb = String.format("%.1f", status.totalMegabytes)
+                        val msg = if (isFa) {
+                            "مدل Cilla-Mini با موفقیت نصب شد ($mb مگابایت)"
+                        } else {
+                            "Cilla-Mini ONNX bundle installed ($mb MB)"
+                        }
+                        onResult(true, msg)
+                    },
+                    onFailure = { err ->
+                        val isFa = _state.value.uiLanguage == StoryLanguage.FA
+                        val detail = err.localizedMessage ?: err.javaClass.simpleName
+                        val msg = if (isFa) "خطا در نصب فایل مدل: $detail" else "Import failed: $detail"
+                        onResult(false, msg)
+                    }
+                )
+            }
+        }
+    }
+
+    fun downloadCillaModelBundle(url: String, onResult: (Boolean, String) -> Unit) {
+        val engine = localCillaEngine
+        if (engine == null) {
+            onResult(false, "Local engine not ready")
+            return
+        }
+        setCillaModelBundleUrl(url)
+        viewModelScope.launch {
+            val res = engine.downloadAndExtractBundle(url)
+            res.fold(
+                onSuccess = { status ->
+                    _state.update { it.copy(cillaModelStatus = status) }
+                    val isFa = _state.value.uiLanguage == StoryLanguage.FA
+                    val mb = String.format("%.1f", status.totalMegabytes)
+                    val msg = if (isFa) {
+                        "مدل Cilla-Mini دانلود و نصب شد ($mb مگابایت)"
+                    } else {
+                        "Cilla-Mini ONNX bundle downloaded ($mb MB)"
+                    }
+                    onResult(true, msg)
+                },
+                onFailure = { err ->
+                    val isFa = _state.value.uiLanguage == StoryLanguage.FA
+                    val detail = err.localizedMessage ?: err.javaClass.simpleName
+                    val msg = if (isFa) "خطا در دانلود مدل: $detail" else "Download failed: $detail"
+                    onResult(false, msg)
+                }
+            )
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        localCillaEngine?.close()
+    }
+
     fun testRaaviServer(url: String, onResult: (Boolean, String) -> Unit) {
         viewModelScope.launch {
             val res = cloudGenerator.testRaaviServer(url)
@@ -1074,6 +1166,7 @@ class SomniaViewModel : ViewModel() {
                 geminiVoiceId = voiceProfile?.geminiVoiceId ?: "",
                 raaviServerUrl = _state.value.raaviServerUrl,
                 raaviTimeoutSeconds = _state.value.raaviTimeoutSeconds,
+                localCillaEngine = localCillaEngine,
                 cancellationToken = cancellationToken
             )
             if (cancellationToken?.isCancelled == true) return false

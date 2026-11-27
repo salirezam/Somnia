@@ -1,8 +1,10 @@
 package com.salirezam.somnia.ui
 
 import android.Manifest
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import com.salirezam.somnia.local.CillaModelStatus
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -263,6 +265,10 @@ fun SomniaApp(
                         raaviTimeoutSeconds = state.raaviTimeoutSeconds,
                         onSaveRaaviTimeoutSeconds = viewModel::setRaaviTimeoutSeconds,
                         onTestRaaviServer = viewModel::testRaaviServer,
+                        cillaModelStatus = state.cillaModelStatus,
+                        cillaModelBundleUrl = state.cillaModelBundleUrl,
+                        onImportCillaModelZip = viewModel::importCillaModelZip,
+                        onDownloadCillaModelBundle = viewModel::downloadCillaModelBundle,
                         onToggleSample = { path, onStateChanged ->
                             voiceRecorder?.togglePreview(path, onStateChanged)
                         },
@@ -307,6 +313,10 @@ fun SomniaApp(
                     raaviTimeoutSeconds = state.raaviTimeoutSeconds,
                     onSaveRaaviTimeoutSeconds = viewModel::setRaaviTimeoutSeconds,
                     onTestRaaviServer = viewModel::testRaaviServer,
+                    cillaModelStatus = state.cillaModelStatus,
+                    cillaModelBundleUrl = state.cillaModelBundleUrl,
+                    onImportCillaModelZip = viewModel::importCillaModelZip,
+                    onDownloadCillaModelBundle = viewModel::downloadCillaModelBundle,
                     onCancelGeneration = viewModel::cancelStoryGeneration,
                     onSelectVoice = viewModel::selectActiveVoice,
                     onRegenerateVoice = { voiceIds, engine, apiKey, raaviUrl ->
@@ -369,6 +379,10 @@ fun SomniaApp(
                     raaviTimeoutSeconds = state.raaviTimeoutSeconds,
                     onSaveRaaviTimeoutSeconds = viewModel::setRaaviTimeoutSeconds,
                     onTestRaaviServer = viewModel::testRaaviServer,
+                    cillaModelStatus = state.cillaModelStatus,
+                    cillaModelBundleUrl = state.cillaModelBundleUrl,
+                    onImportCillaModelZip = viewModel::importCillaModelZip,
+                    onDownloadCillaModelBundle = viewModel::downloadCillaModelBundle,
                     isVocalizing = state.isVocalizingText,
                     onVocalizeDraft = { draftText, apiKey, onDone ->
                         viewModel.vocalizeDraftText(draftText, apiKey, onDone)
@@ -411,6 +425,10 @@ fun SomniaApp(
                     raaviTimeoutSeconds = state.raaviTimeoutSeconds,
                     onSaveRaaviTimeoutSeconds = viewModel::setRaaviTimeoutSeconds,
                     onTestRaaviServer = viewModel::testRaaviServer,
+                    cillaModelStatus = state.cillaModelStatus,
+                    cillaModelBundleUrl = state.cillaModelBundleUrl,
+                    onImportCillaModelZip = viewModel::importCillaModelZip,
+                    onDownloadCillaModelBundle = viewModel::downloadCillaModelBundle,
                     onDismiss = { viewModel.openRecordVoice(false) },
                     onSaveVoice = { id, nameFa, nameEn, path, secs, moods, engine, geminiId, scripts ->
                         viewModel.saveVoiceProfile(
@@ -822,6 +840,10 @@ private fun VoicesScreen(
     raaviTimeoutSeconds: Int = 300,
     onSaveRaaviTimeoutSeconds: (Int) -> Unit = {},
     onTestRaaviServer: (String, (Boolean, String) -> Unit) -> Unit,
+    cillaModelStatus: CillaModelStatus = CillaModelStatus(),
+    cillaModelBundleUrl: String = "",
+    onImportCillaModelZip: (Uri, (Boolean, String) -> Unit) -> Unit = { _, _ -> },
+    onDownloadCillaModelBundle: (String, (Boolean, String) -> Unit) -> Unit = { _, _ -> },
     onToggleSample: (String, (Boolean) -> Unit) -> Unit,
     onEditVoice: (VoiceProfile) -> Unit,
     onDeleteVoice: (String) -> Unit,
@@ -832,6 +854,7 @@ private fun VoicesScreen(
     var voicePendingDeletion by remember { mutableStateOf<VoiceProfile?>(null) }
     var playingVoiceId by remember { mutableStateOf<String?>(null) }
     var showServerConfig by remember { mutableStateOf(false) }
+    var showCillaConfig by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         HorizontalDivider(color = colors.divider, thickness = 1.dp)
@@ -946,6 +969,29 @@ private fun VoicesScreen(
                 timeoutSeconds = raaviTimeoutSeconds,
                 onTimeoutSecondsChange = onSaveRaaviTimeoutSeconds,
                 onTestConnection = onTestRaaviServer,
+                uiLanguage = uiLanguage
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        QuietActionRow(
+            label = if (showCillaConfig) {
+                if (isFa) "بستن تنظیمات سیلا مینی" else "Hide Cilla-Mini local"
+            } else {
+                val badge = if (cillaModelStatus.isReady) {
+                    if (isFa) " ✓ آماده" else " ✓ Ready"
+                } else ""
+                (if (isFa) "مدل آفلاین سیلا مینی (Cilla-Mini)" else "Cilla-Mini Local Model") + badge
+            },
+            icon = Icons.Outlined.AutoAwesome,
+            onClick = { showCillaConfig = !showCillaConfig }
+        )
+        if (showCillaConfig) {
+            Spacer(modifier = Modifier.height(10.dp))
+            CillaMiniConfigBox(
+                status = cillaModelStatus,
+                bundleUrl = cillaModelBundleUrl,
+                onImportZip = onImportCillaModelZip,
+                onDownloadBundle = onDownloadCillaModelBundle,
                 uiLanguage = uiLanguage
             )
         }
@@ -1071,6 +1117,10 @@ private fun NowPlayingSheet(
     raaviTimeoutSeconds: Int = 300,
     onSaveRaaviTimeoutSeconds: (Int) -> Unit = {},
     onTestRaaviServer: ((String, (Boolean, String) -> Unit) -> Unit)? = null,
+    cillaModelStatus: CillaModelStatus = CillaModelStatus(),
+    cillaModelBundleUrl: String = "",
+    onImportCillaModelZip: ((Uri, (Boolean, String) -> Unit) -> Unit)? = null,
+    onDownloadCillaModelBundle: ((String, (Boolean, String) -> Unit) -> Unit)? = null,
     onCancelGeneration: (String) -> Unit = {},
     lastGenerationMessage: String?,
     onClearGenerationMessage: () -> Unit,
@@ -1802,6 +1852,7 @@ private fun NowPlayingSheet(
                                 VoiceEngine.POCKET_TTS_FARSI -> Icons.Outlined.Bolt
                                 VoiceEngine.GEMINI_FLASH_TTS -> Icons.Outlined.AutoAwesome
                                 VoiceEngine.RAAVI_TTS -> Icons.Outlined.GraphicEq
+                                VoiceEngine.CILLA_MINI_LOCAL -> Icons.Outlined.AutoAwesome
                                 VoiceEngine.GOOGLE_TTS -> Icons.AutoMirrored.Outlined.VolumeUp
                                 VoiceEngine.LOCAL_SAMPLE -> Icons.Outlined.MicNone
                             }
@@ -1887,6 +1938,18 @@ private fun NowPlayingSheet(
                                 timeoutSeconds = raaviTimeoutSeconds,
                                 onTimeoutSecondsChange = onSaveRaaviTimeoutSeconds,
                                 onTestConnection = onTestRaaviServer,
+                                uiLanguage = uiLanguage
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+
+                        if (chosenVoiceEngine == VoiceEngine.CILLA_MINI_LOCAL) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            CillaMiniConfigBox(
+                                status = cillaModelStatus,
+                                bundleUrl = cillaModelBundleUrl,
+                                onImportZip = onImportCillaModelZip,
+                                onDownloadBundle = onDownloadCillaModelBundle,
                                 uiLanguage = uiLanguage
                             )
                             Spacer(modifier = Modifier.height(6.dp))
@@ -2095,6 +2158,10 @@ private fun AddStorySheet(
     raaviTimeoutSeconds: Int = 300,
     onSaveRaaviTimeoutSeconds: (Int) -> Unit = {},
     onTestRaaviServer: ((String, (Boolean, String) -> Unit) -> Unit)? = null,
+    cillaModelStatus: CillaModelStatus = CillaModelStatus(),
+    cillaModelBundleUrl: String = "",
+    onImportCillaModelZip: ((Uri, (Boolean, String) -> Unit) -> Unit)? = null,
+    onDownloadCillaModelBundle: ((String, (Boolean, String) -> Unit) -> Unit)? = null,
     isVocalizing: Boolean,
     onVocalizeDraft: (String, String, (String) -> Unit) -> Unit,
     onDismiss: () -> Unit,
@@ -2237,6 +2304,17 @@ private fun AddStorySheet(
                 timeoutSeconds = raaviTimeoutSeconds,
                 onTimeoutSecondsChange = onSaveRaaviTimeoutSeconds,
                 onTestConnection = onTestRaaviServer,
+                uiLanguage = uiLanguage
+            )
+        }
+
+        if (voiceEngine == VoiceEngine.CILLA_MINI_LOCAL) {
+            Spacer(modifier = Modifier.height(10.dp))
+            CillaMiniConfigBox(
+                status = cillaModelStatus,
+                bundleUrl = cillaModelBundleUrl,
+                onImportZip = onImportCillaModelZip,
+                onDownloadBundle = onDownloadCillaModelBundle,
                 uiLanguage = uiLanguage
             )
         }
@@ -2627,6 +2705,10 @@ private fun RecordVoiceSheet(
     raaviTimeoutSeconds: Int = 300,
     onSaveRaaviTimeoutSeconds: (Int) -> Unit = {},
     onTestRaaviServer: ((String, (Boolean, String) -> Unit) -> Unit)? = null,
+    cillaModelStatus: CillaModelStatus = CillaModelStatus(),
+    cillaModelBundleUrl: String = "",
+    onImportCillaModelZip: ((Uri, (Boolean, String) -> Unit) -> Unit)? = null,
+    onDownloadCillaModelBundle: ((String, (Boolean, String) -> Unit) -> Unit)? = null,
     onDismiss: () -> Unit,
     onSaveVoice: (String?, String, String, String?, Int, Map<VoiceMood, String>, VoiceEngine, String, Map<VoiceMood, String>) -> Unit,
     onDeleteVoice: (String) -> Unit
@@ -3015,6 +3097,17 @@ private fun RecordVoiceSheet(
                 timeoutSeconds = raaviTimeoutSeconds,
                 onTimeoutSecondsChange = onSaveRaaviTimeoutSeconds,
                 onTestConnection = onTestRaaviServer,
+                uiLanguage = uiLanguage
+            )
+        }
+
+        if (voiceEngine == VoiceEngine.CILLA_MINI_LOCAL) {
+            Spacer(modifier = Modifier.height(10.dp))
+            CillaMiniConfigBox(
+                status = cillaModelStatus,
+                bundleUrl = cillaModelBundleUrl,
+                onImportZip = onImportCillaModelZip,
+                onDownloadBundle = onDownloadCillaModelBundle,
                 uiLanguage = uiLanguage
             )
         }
@@ -3915,6 +4008,205 @@ private fun RaaviServerConfigBox(
                     color = colors.textSecondary
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun CillaMiniConfigBox(
+    status: CillaModelStatus,
+    bundleUrl: String,
+    onImportZip: ((Uri, (Boolean, String) -> Unit) -> Unit)? = null,
+    onDownloadBundle: ((String, (Boolean, String) -> Unit) -> Unit)? = null,
+    uiLanguage: StoryLanguage,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalSomniaColors.current
+    val isFa = uiLanguage == StoryLanguage.FA
+    var urlDraft by remember(bundleUrl) { mutableStateOf(bundleUrl) }
+    var isBusy by remember { mutableStateOf(false) }
+    var statusBanner by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var isExpanded by remember { mutableStateOf(false) }
+
+    val zipPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null && onImportZip != null) {
+            isBusy = true
+            statusBanner = null
+            onImportZip(uri) { ok, msg ->
+                isBusy = false
+                statusBanner = Pair(ok, msg)
+            }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.background.copy(alpha = 0.55f))
+            .border(1.dp, colors.divider, RoundedCornerShape(12.dp))
+            .padding(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (isFa) "🧠 سیلا مینی آفلاین (mehdi-hf/cilla-mini)" else "🧠 Cilla-Mini Local (mehdi-hf/cilla-mini)",
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.accent
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(
+                        if (status.isReady) colors.accent.copy(alpha = 0.18f)
+                        else MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+                    )
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+            ) {
+                val mb = String.format("%.1f", status.totalMegabytes)
+                Text(
+                    text = if (status.isReady) {
+                        if (isFa) "✓ آماده ($mb MB)" else "✓ Ready ($mb MB)"
+                    } else {
+                        if (isFa) "نیاز به فایل مدل" else "Not installed"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (status.isReady) colors.accent else MaterialTheme.colorScheme.error
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        if (!status.isReady && status.missingFiles.isNotEmpty()) {
+            Text(
+                text = if (isFa) {
+                    "فایل‌های مورد نیاز (${status.missingFiles.size} فایل باقی‌مانده): ${status.missingFiles.joinToString("، ")}"
+                } else {
+                    "Missing ONNX files (${status.missingFiles.size}): ${status.missingFiles.joinToString(", ")}"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+
+        if (onImportZip != null) {
+            QuietPillButton(
+                text = if (isBusy) {
+                    if (isFa) "در حال نصب فایل مدل..." else "Installing model bundle..."
+                } else {
+                    if (isFa) "📦 انتخاب فایل ZIP مدل (ONNX)" else "📦 Import ONNX Bundle (.zip)"
+                },
+                onClick = {
+                    if (!isBusy) {
+                        zipPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                    }
+                }
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+
+        if (onDownloadBundle != null) {
+            OutlinedTextField(
+                value = urlDraft,
+                onValueChange = { urlDraft = it },
+                label = {
+                    Text(
+                        text = if (isFa) "لینک مستقیم دانلود ZIP مدل (اختیاری)" else "Direct ZIP Bundle URL (optional)",
+                        color = colors.textSecondary
+                    )
+                },
+                placeholder = {
+                    Text(
+                        text = "https://your-server/cilla_mini_onnx.zip",
+                        color = colors.textSecondary.copy(alpha = 0.6f)
+                    )
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            QuietPillButton(
+                text = if (isBusy) {
+                    if (isFa) "در حال دانلود..." else "Downloading..."
+                } else {
+                    if (isFa) "⬇️ دانلود و نصب از لینک" else "⬇️ Download & Install"
+                },
+                onClick = {
+                    if (!isBusy && urlDraft.isNotBlank()) {
+                        isBusy = true
+                        statusBanner = null
+                        onDownloadBundle(urlDraft) { ok, msg ->
+                            isBusy = false
+                            statusBanner = Pair(ok, msg)
+                        }
+                    }
+                }
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+
+        statusBanner?.let { (ok, msg) ->
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(
+                        if (ok) colors.accent.copy(alpha = 0.15f)
+                        else MaterialTheme.colorScheme.error.copy(alpha = 0.15f)
+                    )
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = (if (ok) "✓ " else "⚠ ") + msg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (ok) colors.accent else MaterialTheme.colorScheme.error
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { isExpanded = !isExpanded }
+                .padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (isFa) "راهنمای تبدیل و نصب مدل Cilla-Mini" else "How to export & install Cilla-Mini",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.accent
+            )
+            Text(
+                text = if (isExpanded) "▲" else "▼",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary
+            )
+        }
+
+        if (isExpanded) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = if (isFa) {
+                    "• مدل ۱۸ میلیونی Cilla-Mini کاملاً روی CPU گوشی و بدون اینترنت صدای ضبط‌شده شما را شبیه‌سازی می‌کند.\n" +
+                    "• به دلیل محدودیت دسترسی Hugging Face، کافی است یک بار روی کامپیوتر شرایط صفحه mehdi-hf/cilla-mini را تایید کرده و اسکریپت tools/export_cilla_mini_onnx.py --quantize-int8 --zip را اجرا کنید.\n" +
+                    "• سپس فایل cilla_mini_onnx.zip را از دکمه بالا انتخاب کنید (یا داخل assets/cilla_mini در پروژه قرار دهید)."
+                } else {
+                    "• Cilla-Mini (18.2M params) clones your recorded voice 100% offline on your phone via ONNX Runtime.\n" +
+                    "• Because mehdi-hf/cilla-mini is gated on Hugging Face, accept its terms once and run: python tools/export_cilla_mini_onnx.py --quantize-int8 --zip\n" +
+                    "• Then tap Import ONNX Bundle above to select cilla_mini_onnx.zip (or place the files in assets/cilla_mini/)."
+                },
+                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp),
+                color = colors.textSecondary
+            )
         }
     }
 }

@@ -392,4 +392,82 @@ class SomniaViewModelTest {
         vm.setRaaviTimeoutSeconds(5000)
         assertEquals(3600, vm.state.value.raaviTimeoutSeconds)
     }
+
+    @Test
+    fun cillaMiniLocalEngineTokenizerStatusWavAndChunkingWork() {
+        // 1. VoiceEngine enum resolution
+        assertEquals(VoiceEngine.CILLA_MINI_LOCAL, VoiceEngine.fromKey("cilla_mini_local"))
+
+        // 2. ViewModel URL persistence state
+        val vm = SomniaViewModel()
+        vm.setCillaModelBundleUrl("  https://example.com/cilla_mini_onnx.zip  ")
+        assertEquals("https://example.com/cilla_mini_onnx.zip", vm.state.value.cillaModelBundleUrl)
+
+        // 3. Pure-Kotlin SentencePiece Unigram tokenizer with Persian normalization
+        val tok = com.salirezam.somnia.local.SentencePieceUnigramTokenizer(
+            pieceToId = mapOf(
+                "<unk>" to 0,
+                "<s>" to 1,
+                "</s>" to 2,
+                "\u2581سلام" to 3,
+                "\u2581عزیزم" to 4,
+                "\u2581" to 5
+            ),
+            pieceToScore = mapOf(
+                "<unk>" to -10f,
+                "<s>" to 0f,
+                "</s>" to 0f,
+                "\u2581سلام" to -1.2f,
+                "\u2581عزیزم" to -1.5f,
+                "\u2581" to -5.0f
+            ),
+            unkId = 0,
+            bosId = 1,
+            eosId = 2
+        )
+        // Arabic Yeh (ي) should normalize to Persian Yeh (ی)
+        val encoded = tok.encode("سلام عزيزم", addBos = true, addEos = true)
+        assertEquals(listOf(1L, 3L, 4L, 2L), encoded.toList())
+
+        // 4. Persian chunking for Cilla-Mini
+        val longStory = "یکی بود یکی نبود. زیر گنبد کبود خرگوش مهربانی زندگی می‌کرد. ".repeat(10)
+        val chunks = com.salirezam.somnia.local.LocalCillaMiniEngine.splitPersianForCilla(longStory, maxChars = 120)
+        assertTrue(chunks.size > 1)
+        chunks.forEach { chunk ->
+            assertTrue(chunk.length <= 120)
+            assertTrue(chunk.isNotBlank())
+        }
+
+        // 5. WAV write -> read round-trip & linear resampling
+        val tmpDir = java.nio.file.Files.createTempDirectory("cilla_test_").toFile()
+        try {
+            val wavFile = java.io.File(tmpDir, "sample.wav")
+            val pcm = ByteArray(2400 * 2) // 0.1s at 24kHz
+            pcm[0] = 0x00
+            pcm[1] = 0x40 // ~0.5
+            com.salirezam.somnia.local.LocalCillaMiniEngine.writeWavFile(wavFile, pcm, sampleRate = 24000, channels = 1)
+            val floats = com.salirezam.somnia.local.LocalCillaMiniEngine.readWavAsMono24kFloat(wavFile, targetRate = 24000)
+            assertTrue(floats != null && floats.size == 2400)
+            assertEquals(0.5f, floats!![0], 0.01f)
+
+            val resampled = com.salirezam.somnia.local.LocalCillaMiniEngine.resampleLinear(floats, 48000, 24000)
+            assertEquals(1200, resampled.size)
+
+            // 6. Model directory status inspection
+            val modelsDir = java.io.File(tmpDir, "models")
+            val engine = com.salirezam.somnia.local.LocalCillaMiniEngine(modelsDir)
+            val initialStatus = engine.inspectStatus()
+            assertFalse(initialStatus.isReady)
+            assertEquals(com.salirezam.somnia.local.LocalCillaMiniEngine.REQUIRED_FILES.size, initialStatus.missingFiles.size)
+
+            com.salirezam.somnia.local.LocalCillaMiniEngine.REQUIRED_FILES.forEach { fileName ->
+                java.io.File(modelsDir, fileName).writeBytes(ByteArray(64) { 1 })
+            }
+            val readyStatus = engine.inspectStatus()
+            assertTrue(readyStatus.isReady)
+            assertTrue(readyStatus.missingFiles.isEmpty())
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }

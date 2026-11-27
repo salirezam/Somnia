@@ -1,0 +1,149 @@
+package com.salirezam.somnia.local
+
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * Pure-Kotlin SentencePiece Unigram tokenizer (Viterbi decoding) with Persian normalization
+ * and <0xXX> byte fallback. Parses the lightweight tokenizer.json produced by
+ * tools/export_cilla_mini_onnx.py so Somnia needs zero native SentencePiece JNI dependencies.
+ */
+class SentencePieceUnigramTokenizer(
+    private val pieceToId: Map<String, Int>,
+    private val pieceToScore: Map<String, Float>,
+    private val unkId: Int = 0,
+    private val bosId: Int = 1,
+    private val eosId: Int = 2
+) {
+    private val maxPieceLength: Int = pieceToId.keys.maxOfOrNull { it.length }?.coerceAtLeast(1) ?: 1
+
+    fun encode(rawText: String, addBos: Boolean = false, addEos: Boolean = false): LongArray {
+        val normalized = normalizePersianForCilla(rawText)
+        if (normalized.isEmpty()) {
+            val empty = mutableListOf<Long>()
+            if (addBos && bosId >= 0) empty.add(bosId.toLong())
+            if (addEos && eosId >= 0) empty.add(eosId.toLong())
+            return empty.toLongArray()
+        }
+
+        // SentencePiece replaces spaces with '▁' (\u2581) and prefixes with '▁'
+        val spInput = "\u2581" + normalized.replace(' ', '\u2581')
+        val ids = mutableListOf<Long>()
+        if (addBos && bosId >= 0) ids.add(bosId.toLong())
+
+        // Viterbi dynamic programming for maximum-likelihood Unigram segmentation
+        val n = spInput.length
+        val bestScore = FloatArray(n + 1) { Float.NEGATIVE_INFINITY }
+        val backPtr = IntArray(n + 1) { -1 }
+        val chosenId = IntArray(n + 1) { unkId }
+        bestScore[0] = 0f
+
+        for (i in 0 until n) {
+            val base = bestScore[i]
+            if (base == Float.NEGATIVE_INFINITY) continue
+
+            val maxEnd = minOf(n, i + maxPieceLength)
+            var matchedAny = false
+            for (end in (i + 1)..maxEnd) {
+                val sub = spInput.substring(i, end)
+                val id = pieceToId[sub]
+                if (id != null) {
+                    matchedAny = true
+                    val score = base + (pieceToScore[sub] ?: -10f)
+                    if (score > bestScore[end]) {
+                        bestScore[end] = score
+                        backPtr[end] = i
+                        chosenId[end] = id
+                    }
+                }
+            }
+
+            // Fallback: advance by one character with a penalty so decoding never stalls
+            if (!matchedAny || bestScore[i + 1] == Float.NEGATIVE_INFINITY) {
+                val fallbackScore = base - 25f
+                if (fallbackScore > bestScore[i + 1]) {
+                    bestScore[i + 1] = fallbackScore
+                    backPtr[i + 1] = i
+                    chosenId[i + 1] = -2 // sentinel for byte-fallback / unk
+                }
+            }
+        }
+
+        // Backtrack tokens
+        val reversedTokens = mutableListOf<Pair<Int, String>>()
+        var cur = n
+        while (cur > 0) {
+            val prev = backPtr[cur]
+            if (prev < 0) break
+            reversedTokens.add(chosenId[cur] to spInput.substring(prev, cur))
+            cur = prev
+        }
+        reversedTokens.reverse()
+
+        for ((tokId, textPiece) in reversedTokens) {
+            if (tokId >= 0) {
+                ids.add(tokId.toLong())
+            } else {
+                // Attempt SentencePiece <0xXX> byte-fallback pieces
+                val utf8 = textPiece.toByteArray(Charsets.UTF_8)
+                var allBytesMapped = true
+                val byteIds = ArrayList<Long>(utf8.size)
+                for (b in utf8) {
+                    val hex = String.format("<0x%02X>", b.toInt() and 0xFF)
+                    val byteTokId = pieceToId[hex]
+                    if (byteTokId != null) {
+                        byteIds.add(byteTokId.toLong())
+                    } else {
+                        allBytesMapped = false
+                        break
+                    }
+                }
+                if (allBytesMapped && byteIds.isNotEmpty()) {
+                    ids.addAll(byteIds)
+                } else if (unkId >= 0) {
+                    ids.add(unkId.toLong())
+                }
+            }
+        }
+
+        if (addEos && eosId >= 0) ids.add(eosId.toLong())
+        return ids.toLongArray()
+    }
+
+    companion object {
+        fun normalizePersianForCilla(text: String): String {
+            return text
+                .replace('\u064A', '\u06CC') // Arabic Yeh -> Persian Yeh (ی)
+                .replace('\u0643', '\u06A9') // Arabic Kaf -> Persian Kaf (ک)
+                .replace('\u0629', '\u0647') // Teh Marbuta -> Heh
+                .replace('\u00A0', ' ')
+                .replace(Regex("\\s+"), " ")
+                .trim()
+        }
+
+        fun fromFile(file: File): SentencePieceUnigramTokenizer {
+            return fromJson(file.readText(Charsets.UTF_8))
+        }
+
+        fun fromJson(jsonText: String): SentencePieceUnigramTokenizer {
+            val root = JSONObject(jsonText)
+            val vocabArray = root.getJSONArray("vocab")
+            val pieceToId = HashMap<String, Int>(vocabArray.length())
+            val pieceToScore = HashMap<String, Float>(vocabArray.length())
+            for (i in 0 until vocabArray.length()) {
+                val item = vocabArray.getJSONObject(i)
+                val piece = item.getString("piece")
+                val score = item.optDouble("score", -10.0).toFloat()
+                pieceToId[piece] = i
+                pieceToScore[piece] = score
+            }
+            return SentencePieceUnigramTokenizer(
+                pieceToId = pieceToId,
+                pieceToScore = pieceToScore,
+                unkId = root.optInt("unk_id", 0),
+                bosId = root.optInt("bos_id", 1),
+                eosId = root.optInt("eos_id", 2)
+            )
+        }
+    }
+}

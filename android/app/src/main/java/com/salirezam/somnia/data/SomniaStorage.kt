@@ -3,6 +3,8 @@ package com.salirezam.somnia.data
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import com.salirezam.somnia.local.CillaModelStatus
+import com.salirezam.somnia.local.LocalCillaMiniEngine
 import com.salirezam.somnia.model.CoverEngine
 import com.salirezam.somnia.model.IllustrationMotif
 import com.salirezam.somnia.model.Playlist
@@ -28,6 +30,54 @@ class SomniaStorage(private val context: Context) {
     val voicesDir = File(context.filesDir, "voices").apply { mkdirs() }
     val audioDir = File(context.filesDir, "audio").apply { mkdirs() }
     val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
+    val cillaModelsDir = File(context.filesDir, "models/cilla_mini").apply { mkdirs() }
+    val cillaVoiceCacheDir = File(cillaModelsDir, "voice_cache").apply { mkdirs() }
+
+    /**
+     * If the developer bundled exported Cilla-Mini ONNX files under assets/cilla_mini/,
+     * unpack any missing files into cillaModelsDir automatically on startup.
+     */
+    fun copyCillaModelsFromAssetsIfPresent(): Boolean {
+        return try {
+            val assetFiles = context.assets.list("cilla_mini") ?: return false
+            if (assetFiles.isEmpty()) return false
+            var copiedAny = false
+            for (name in assetFiles) {
+                if (name !in LocalCillaMiniEngine.ALLOWED_IMPORT_FILES) continue
+                val dest = File(cillaModelsDir, name)
+                if (!dest.exists() || dest.length() <= 16) {
+                    context.assets.open("cilla_mini/$name").use { input ->
+                        dest.outputStream().use { out -> input.copyTo(out) }
+                    }
+                    copiedAny = true
+                }
+            }
+            copiedAny
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun importCillaModelZip(uri: Uri, engine: LocalCillaMiniEngine): Result<CillaModelStatus> {
+        val tmpZip = File(cillaModelsDir, "cilla_import.zip.tmp")
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                tmpZip.outputStream().use { out -> input.copyTo(out) }
+            } ?: return Result.failure(IllegalStateException("Could not open selected file"))
+            val status = engine.extractZipIntoModelsDir(tmpZip)
+            tmpZip.delete()
+            if (status.isReady) {
+                Result.success(status)
+            } else {
+                Result.failure(
+                    IllegalStateException("Missing files in ZIP: ${status.missingFiles.joinToString(", ")}")
+                )
+            }
+        } catch (e: Exception) {
+            runCatching { tmpZip.delete() }
+            Result.failure(e)
+        }
+    }
 
     fun newVoiceFile(voiceId: String, ext: String = "wav"): File =
         File(voicesDir, "${voiceId}.$ext")
@@ -84,6 +134,7 @@ class SomniaStorage(private val context: Context) {
             val geminiKey = root.optString("geminiApiKey", "")
             val raaviUrl = root.optString("raaviServerUrl", "https://raavi-alireza.duckdns.org")
             val raaviTimeout = root.optInt("raaviTimeoutSeconds", 300).coerceIn(10, 3600)
+            val cillaBundleUrl = root.optString("cillaModelBundleUrl", "")
 
             val defaultState = SomniaUiState()
             defaultState.copy(
@@ -98,7 +149,8 @@ class SomniaStorage(private val context: Context) {
                 selectedCoverEngine = coverEngine,
                 geminiApiKey = geminiKey,
                 raaviServerUrl = raaviUrl.ifEmpty { "https://raavi-alireza.duckdns.org" },
-                raaviTimeoutSeconds = raaviTimeout
+                raaviTimeoutSeconds = raaviTimeout,
+                cillaModelBundleUrl = cillaBundleUrl
             )
         } catch (_: Exception) {
             null
@@ -117,6 +169,7 @@ class SomniaStorage(private val context: Context) {
                 put("geminiApiKey", state.geminiApiKey)
                 put("raaviServerUrl", state.raaviServerUrl)
                 put("raaviTimeoutSeconds", state.raaviTimeoutSeconds)
+                put("cillaModelBundleUrl", state.cillaModelBundleUrl)
                 put("voices", encodeVoices(state.voices))
                 put("stories", encodeStories(state.stories))
                 put("playlists", encodePlaylists(state.playlists))

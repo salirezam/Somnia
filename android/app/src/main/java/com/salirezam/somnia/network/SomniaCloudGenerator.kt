@@ -537,6 +537,7 @@ class SomniaCloudGenerator(
         geminiVoiceId: String = "",
         raaviServerUrl: String = DEFAULT_RAAVI_SERVER_URL,
         raaviTimeoutSeconds: Int = DEFAULT_RAAVI_TIMEOUT_SECONDS,
+        localCillaEngine: com.salirezam.somnia.local.LocalCillaMiniEngine? = null,
         cancellationToken: CancellationToken? = null
     ): Boolean = withContext(Dispatchers.IO) {
         if (cancellationToken?.isCancelled == true) return@withContext false
@@ -561,6 +562,13 @@ class SomniaCloudGenerator(
                 timeoutSeconds = raaviTimeoutSeconds,
                 cancelToken = cancellationToken
             )
+
+            VoiceEngine.CILLA_MINI_LOCAL -> localCillaEngine?.synthesizeStory(
+                storyText = vocalizedStoryText,
+                voiceSampleFile = voiceSampleFile,
+                destAudioFile = destAudioFile,
+                cancellationToken = cancellationToken
+            ) ?: false
 
             VoiceEngine.OMNIVOICE -> tryOmniVoiceCloud(
                 storyText = vocalizedStoryText,

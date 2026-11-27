@@ -19,6 +19,13 @@ enum class VoiceEngine(
         descFa = "سنتز سریع و شبیه‌سازی صدای فارسی با سرور اختصاصی راوی",
         descEn = "Persian neural TTS and voice cloning via dedicated Raavi server"
     ),
+    CILLA_MINI_LOCAL(
+        key = "cilla_mini_local",
+        labelFa = "سیلا مینی آفلاین (Cilla-Mini روی گوشی)",
+        labelEn = "Cilla-Mini Local (On-Device Cloning)",
+        descFa = "شبیه‌سازی صدای فارسی کاملاً آفلاین روی گوشی با مدل ۱۸ میلیونی Cilla-Mini",
+        descEn = "100% offline on-device Persian zero-shot voice cloning (mehdi-hf/cilla-mini)"
+    ),
     OMNIVOICE(
         key = "omnivoice",
         labelFa = "OmniVoice (شبیه‌سازی صدای نمونه)",

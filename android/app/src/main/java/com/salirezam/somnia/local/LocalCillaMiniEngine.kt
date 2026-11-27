@@ -1,0 +1,833 @@
+package com.salirezam.somnia.local
+
+import ai.onnxruntime.OnnxJavaType
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
+import ai.onnxruntime.TensorInfo
+import com.salirezam.somnia.network.CancellationToken
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.nio.IntBuffer
+import java.nio.LongBuffer
+import java.util.Random
+import java.util.zip.ZipInputStream
+import kotlin.math.cos
+import kotlin.math.ln
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+data class CillaModelStatus(
+    val isReady: Boolean = false,
+    val presentFiles: List<String> = emptyList(),
+    val missingFiles: List<String> = LocalCillaMiniEngine.REQUIRED_FILES,
+    val totalBytes: Long = 0L,
+    val modelDirPath: String = ""
+) {
+    val totalMegabytes: Double
+        get() = totalBytes / (1024.0 * 1024.0)
+}
+
+data class CillaMiniConfig(
+    val modelRepo: String = "mehdi-hf/cilla-mini",
+    val sampleRate: Int = 24000,
+    val frameSize: Int = 1920,
+    val latentDim: Int = 32,
+    val lsdSteps: Int = 1,
+    val temperature: Float = 0.7f,
+    val eosThreshold: Float = -4.0f,
+    val minFrames: Int = 8,
+    val maxFramesPerChunk: Int = 450
+) {
+    companion object {
+        fun fromFileOrDefault(file: File): CillaMiniConfig {
+            if (!file.exists()) return CillaMiniConfig()
+            return runCatching {
+                val root = JSONObject(file.readText(Charsets.UTF_8))
+                CillaMiniConfig(
+                    modelRepo = root.optString("model_repo", "mehdi-hf/cilla-mini"),
+                    sampleRate = root.optInt("sample_rate", 24000),
+                    frameSize = root.optInt("frame_size", 1920),
+                    latentDim = root.optInt("latent_dim", 32),
+                    lsdSteps = root.optInt("lsd_steps", 1).coerceIn(1, 16),
+                    temperature = root.optDouble("temperature", 0.7).toFloat().coerceIn(0.05f, 2.0f),
+                    eosThreshold = root.optDouble("eos_threshold", -4.0).toFloat(),
+                    minFrames = root.optInt("min_frames", 8).coerceAtLeast(1),
+                    maxFramesPerChunk = root.optInt("max_frames_per_chunk", 450).coerceIn(50, 2000)
+                )
+            }.getOrDefault(CillaMiniConfig())
+        }
+    }
+}
+
+/**
+ * 100% offline on-device Persian TTS & zero-shot voice-cloning engine for mehdi-hf/cilla-mini
+ * running via ONNX Runtime Android (com.microsoft.onnxruntime:onnxruntime-android).
+ *
+ * Pipeline:
+ *   1. mimi_encoder.onnx (FP32) encodes a recorded 24kHz voice WAV -> speaker conditioning tensor
+ *      (cached on disk per voice file so subsequent story generations skip voice encoding).
+ *   2. SentencePieceUnigramTokenizer + text_conditioner.onnx encodes Persian text -> embeddings.
+ *   3. flow_lm_main.onnx + flow_lm_flow.onnx autoregressively generates 32-dim audio latents
+ *      (using Cilla-Mini's 1-step drifting sampler head).
+ *   4. mimi_decoder.onnx decodes latents -> 24kHz mono PCM waveform -> WAV file.
+ */
+class LocalCillaMiniEngine(
+    private val modelsDir: File,
+    private val voiceCacheDir: File = File(modelsDir, "voice_cache")
+) {
+    private var ortEnv: OrtEnvironment? = null
+    private var mimiEncoderSession: OrtSession? = null
+    private var textConditionerSession: OrtSession? = null
+    private var flowLmMainSession: OrtSession? = null
+    private var flowLmFlowSession: OrtSession? = null
+    private var mimiDecoderSession: OrtSession? = null
+    private var tokenizer: SentencePieceUnigramTokenizer? = null
+    private var config: CillaMiniConfig = CillaMiniConfig()
+
+    @Volatile
+    private var isInitialized: Boolean = false
+
+    fun inspectStatus(): CillaModelStatus {
+        modelsDir.mkdirs()
+        val present = mutableListOf<String>()
+        val missing = mutableListOf<String>()
+        var totalBytes = 0L
+        for (name in REQUIRED_FILES) {
+            val f = File(modelsDir, name)
+            if (f.exists() && f.length() > 16) {
+                present.add(name)
+                totalBytes += f.length()
+            } else {
+                missing.add(name)
+            }
+        }
+        return CillaModelStatus(
+            isReady = missing.isEmpty(),
+            presentFiles = present,
+            missingFiles = missing,
+            totalBytes = totalBytes,
+            modelDirPath = modelsDir.absolutePath
+        )
+    }
+
+    @Synchronized
+    fun ensureInitialized(): Boolean {
+        if (isInitialized) return true
+        val status = inspectStatus()
+        if (!status.isReady) return false
+
+        return try {
+            val env = OrtEnvironment.getEnvironment()
+            val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+            val opts = OrtSession.SessionOptions().apply {
+                setIntraOpNumThreads(threads)
+                setInterOpNumThreads(1)
+                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            }
+
+            config = CillaMiniConfig.fromFileOrDefault(File(modelsDir, FILE_CONFIG))
+            tokenizer = SentencePieceUnigramTokenizer.fromFile(File(modelsDir, FILE_TOKENIZER))
+            mimiEncoderSession = env.createSession(File(modelsDir, FILE_MIMI_ENCODER).absolutePath, opts)
+            textConditionerSession = env.createSession(File(modelsDir, FILE_TEXT_CONDITIONER).absolutePath, opts)
+            flowLmMainSession = env.createSession(File(modelsDir, FILE_FLOW_LM_MAIN).absolutePath, opts)
+            flowLmFlowSession = env.createSession(File(modelsDir, FILE_FLOW_LM_FLOW).absolutePath, opts)
+            mimiDecoderSession = env.createSession(File(modelsDir, FILE_MIMI_DECODER).absolutePath, opts)
+            ortEnv = env
+            isInitialized = true
+            true
+        } catch (_: Exception) {
+            close()
+            false
+        }
+    }
+
+    @Synchronized
+    fun close() {
+        isInitialized = false
+        runCatching { mimiEncoderSession?.close() }
+        runCatching { textConditionerSession?.close() }
+        runCatching { flowLmMainSession?.close() }
+        runCatching { flowLmFlowSession?.close() }
+        runCatching { mimiDecoderSession?.close() }
+        mimiEncoderSession = null
+        textConditionerSession = null
+        flowLmMainSession = null
+        flowLmFlowSession = null
+        mimiDecoderSession = null
+        tokenizer = null
+    }
+
+    fun clearVoiceCache() {
+        voiceCacheDir.listFiles()?.forEach { runCatching { it.delete() } }
+    }
+
+    /**
+     * Synthesizes a full Persian story locally on-device using Cilla-Mini and writes a 24kHz mono WAV.
+     */
+    suspend fun synthesizeStory(
+        storyText: String,
+        voiceSampleFile: File?,
+        destAudioFile: File,
+        cancellationToken: CancellationToken? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (cancellationToken?.isCancelled == true) return@withContext false
+        if (!ensureInitialized()) return@withContext false
+
+        val env = ortEnv ?: return@withContext false
+        val tok = tokenizer ?: return@withContext false
+        val textCondSess = textConditionerSession ?: return@withContext false
+        val flowMainSess = flowLmMainSession ?: return@withContext false
+        val flowHeadSess = flowLmFlowSession ?: return@withContext false
+        val mimiDecSess = mimiDecoderSession ?: return@withContext false
+
+        try {
+            // 1. Encode or load cached speaker conditioning from recorded voice sample
+            val voiceCond = if (voiceSampleFile != null && voiceSampleFile.exists() && voiceSampleFile.length() > 512) {
+                encodeOrLoadVoiceConditioning(env, voiceSampleFile)
+            } else {
+                null
+            }
+            if (cancellationToken?.isCancelled == true) return@withContext false
+
+            // 2. Split story text into manageable Persian chunks
+            val chunks = splitPersianForCilla(storyText, maxChars = 220)
+            if (chunks.isEmpty()) return@withContext false
+
+            val pcmOut = ByteArrayOutputStream()
+            val silenceBetweenChunks = ByteArray((config.sampleRate * 0.25f).toInt() * 2) // 250ms silence
+
+            for ((chunkIdx, chunkText) in chunks.withIndex()) {
+                if (cancellationToken?.isCancelled == true) return@withContext false
+
+                val tokenIds = tok.encode(chunkText, addBos = false, addEos = false)
+                if (tokenIds.isEmpty()) continue
+
+                val chunkPcm = synthesizeChunk(
+                    env = env,
+                    tokenIds = tokenIds,
+                    voiceCond = voiceCond,
+                    textCondSess = textCondSess,
+                    flowMainSess = flowMainSess,
+                    flowHeadSess = flowHeadSess,
+                    mimiDecSess = mimiDecSess,
+                    cancellationToken = cancellationToken
+                ) ?: return@withContext false
+
+                if (cancellationToken?.isCancelled == true) return@withContext false
+                pcmOut.write(chunkPcm)
+                if (chunkIdx < chunks.lastIndex) {
+                    pcmOut.write(silenceBetweenChunks)
+                }
+            }
+
+            val allPcm = pcmOut.toByteArray()
+            if (allPcm.isEmpty() || cancellationToken?.isCancelled == true) return@withContext false
+
+            writeWavFile(destAudioFile, allPcm, sampleRate = config.sampleRate, channels = 1)
+            destAudioFile.exists() && destAudioFile.length() > 1024
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private data class FloatTensorData(val data: FloatArray, val shape: LongArray)
+
+    private fun encodeOrLoadVoiceConditioning(env: OrtEnvironment, voiceFile: File): FloatTensorData? {
+        voiceCacheDir.mkdirs()
+        val cacheKey = "${voiceFile.nameWithoutExtension}_${voiceFile.lastModified()}_${voiceFile.length()}.bin"
+        val cacheFile = File(voiceCacheDir, cacheKey)
+
+        // Load from cache if available
+        if (cacheFile.exists() && cacheFile.length() > 16) {
+            runCatching {
+                DataInputStream(BufferedInputStream(FileInputStream(cacheFile))).use { dis ->
+                    val rank = dis.readInt()
+                    val shape = LongArray(rank) { dis.readLong() }
+                    val count = dis.readInt()
+                    val data = FloatArray(count) { dis.readFloat() }
+                    return FloatTensorData(data, shape)
+                }
+            }
+        }
+
+        // Encode raw 24kHz mono WAV with mimi_encoder.onnx
+        val encSess = mimiEncoderSession ?: return null
+        val samples = readWavAsMono24kFloat(voiceFile, targetRate = config.sampleRate, maxSeconds = 15)
+            ?: return null
+        if (samples.isEmpty()) return null
+
+        // Pad to multiple of frameSize (1920)
+        val paddedLen = ((samples.size + config.frameSize - 1) / config.frameSize) * config.frameSize
+        val padded = FloatArray(paddedLen)
+        System.arraycopy(samples, 0, padded, 0, samples.size)
+
+        val inputName = encSess.inputNames.first()
+        val audioTensor = OnnxTensor.createTensor(
+            env,
+            FloatBuffer.wrap(padded),
+            longArrayOf(1L, 1L, paddedLen.toLong())
+        )
+        return try {
+            encSess.run(mapOf(inputName to audioTensor)).use { result ->
+                val outTensor = result[0] as OnnxTensor
+                val shape = outTensor.info.shape
+                val fb = outTensor.floatBuffer
+                val data = FloatArray(fb.remaining())
+                fb.get(data)
+
+                // Persist to cache for instant reuse
+                runCatching {
+                    DataOutputStream(FileOutputStream(cacheFile)).use { dos ->
+                        dos.writeInt(shape.size)
+                        shape.forEach { dos.writeLong(it) }
+                        dos.writeInt(data.size)
+                        data.forEach { dos.writeFloat(it) }
+                    }
+                }
+                FloatTensorData(data, shape)
+            }
+        } finally {
+            audioTensor.close()
+        }
+    }
+
+    private fun synthesizeChunk(
+        env: OrtEnvironment,
+        tokenIds: LongArray,
+        voiceCond: FloatTensorData?,
+        textCondSess: OrtSession,
+        flowMainSess: OrtSession,
+        flowHeadSess: OrtSession,
+        mimiDecSess: OrtSession,
+        cancellationToken: CancellationToken?
+    ): ByteArray? {
+        // 1. Run text_conditioner.onnx
+        val textEmb: FloatTensorData = run {
+            val inName = textCondSess.inputNames.first()
+            val tokTensor = OnnxTensor.createTensor(
+                env,
+                LongBuffer.wrap(tokenIds),
+                longArrayOf(1L, tokenIds.size.toLong())
+            )
+            try {
+                textCondSess.run(mapOf(inName to tokTensor)).use { res ->
+                    val out = res[0] as OnnxTensor
+                    val fb = out.floatBuffer
+                    val arr = FloatArray(fb.remaining())
+                    fb.get(arr)
+                    FloatTensorData(arr, out.info.shape)
+                }
+            } finally {
+                tokTensor.close()
+            }
+        }
+
+        val embDim = textEmb.shape.last().toInt()
+        val ldim = config.latentDim
+
+        // 2. Initialize dynamic KV-cache states for flow_lm_main.onnx
+        var lmStates = initZeroStates(env, flowMainSess, skipNames = setOf("sequence", "text_embeddings"))
+        val generatedLatents = ArrayList<FloatArray>(128)
+        val rng = Random(System.nanoTime())
+
+        try {
+            // 2a. Prefill voice conditioning if present
+            if (voiceCond != null) {
+                lmStates = runFlowLmStep(
+                    env = env,
+                    session = flowMainSess,
+                    sequence = FloatTensorData(FloatArray(0), longArrayOf(1L, 0L, ldim.toLong())),
+                    textEmbeddings = voiceCond,
+                    states = lmStates
+                ).second
+            }
+
+            // 2b. Prefill text embeddings
+            lmStates = runFlowLmStep(
+                env = env,
+                session = flowMainSess,
+                sequence = FloatTensorData(FloatArray(0), longArrayOf(1L, 0L, ldim.toLong())),
+                textEmbeddings = textEmb,
+                states = lmStates
+            ).second
+
+            // 2c. Autoregressive latent generation starting from BOS (NaN vector)
+            var currentLatent = FloatArray(ldim) { Float.NaN }
+            val emptyTextEmb = FloatTensorData(FloatArray(0), longArrayOf(1L, 0L, embDim.toLong()))
+
+            for (step in 0 until config.maxFramesPerChunk) {
+                if (cancellationToken?.isCancelled == true) return null
+
+                val (stepOut, nextStates) = runFlowLmStep(
+                    env = env,
+                    session = flowMainSess,
+                    sequence = FloatTensorData(currentLatent, longArrayOf(1L, 1L, ldim.toLong())),
+                    textEmbeddings = emptyTextEmb,
+                    states = lmStates
+                )
+                lmStates = nextStates
+
+                val condVec = stepOut.first
+                val eosLogit = stepOut.second
+                if (step >= config.minFrames && eosLogit > config.eosThreshold) {
+                    break
+                }
+
+                // Sample latent via flow_lm_flow.onnx (1-step drifting sampler or multi-step Euler)
+                val nextLatent = runFlowHead(
+                    env = env,
+                    session = flowHeadSess,
+                    cond = condVec,
+                    ldim = ldim,
+                    rng = rng
+                )
+                generatedLatents.add(nextLatent)
+                currentLatent = nextLatent
+            }
+        } finally {
+            lmStates.values.forEach { runCatching { it.close() } }
+        }
+
+        if (generatedLatents.isEmpty() || cancellationToken?.isCancelled == true) return null
+
+        // 3. Decode latents into 24kHz PCM via mimi_decoder.onnx
+        var decStates = initZeroStates(env, mimiDecSess, skipNames = setOf("latent"))
+        val pcmStream = ByteArrayOutputStream(generatedLatents.size * config.frameSize * 2)
+        try {
+            val batchFrames = 8
+            var offset = 0
+            while (offset < generatedLatents.size) {
+                if (cancellationToken?.isCancelled == true) return null
+                val count = minOf(batchFrames, generatedLatents.size - offset)
+                val flatLatents = FloatArray(count * ldim)
+                for (i in 0 until count) {
+                    System.arraycopy(generatedLatents[offset + i], 0, flatLatents, i * ldim, ldim)
+                }
+
+                val inputs = HashMap<String, OnnxTensor>(decStates.size + 1)
+                val latentTensor = OnnxTensor.createTensor(
+                    env,
+                    FloatBuffer.wrap(flatLatents),
+                    longArrayOf(1L, count.toLong(), ldim.toLong())
+                )
+                inputs["latent"] = latentTensor
+                inputs.putAll(decStates)
+
+                val nextDecStates = HashMap<String, OnnxTensor>(decStates.size)
+                try {
+                    mimiDecSess.run(inputs).use { res ->
+                        val audioOut = res[0] as OnnxTensor
+                        val fb = audioOut.floatBuffer
+                        val samples = FloatArray(fb.remaining())
+                        fb.get(samples)
+                        writeFloatSamplesAsPcm16(samples, pcmStream)
+
+                        val outNames = mimiDecSess.outputNames.toList()
+                        for (idx in 1 until outNames.size) {
+                            val outName = outNames[idx]
+                            val stateKey = outName.removePrefix("out_")
+                            nextDecStates[stateKey] = cloneTensor(env, res[idx] as OnnxTensor)
+                        }
+                    }
+                } finally {
+                    latentTensor.close()
+                    decStates.values.forEach { runCatching { it.close() } }
+                }
+                decStates = nextDecStates
+                offset += count
+            }
+        } finally {
+            decStates.values.forEach { runCatching { it.close() } }
+        }
+
+        return pcmStream.toByteArray()
+    }
+
+    private fun runFlowLmStep(
+        env: OrtEnvironment,
+        session: OrtSession,
+        sequence: FloatTensorData,
+        textEmbeddings: FloatTensorData,
+        states: Map<String, OnnxTensor>
+    ): Pair<Pair<FloatTensorData, Float>, Map<String, OnnxTensor>> {
+        val inputs = HashMap<String, OnnxTensor>(states.size + 2)
+        val seqTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(sequence.data), sequence.shape)
+        val embTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(textEmbeddings.data), textEmbeddings.shape)
+        inputs["sequence"] = seqTensor
+        inputs["text_embeddings"] = embTensor
+        inputs.putAll(states)
+
+        val nextStates = HashMap<String, OnnxTensor>(states.size)
+        return try {
+            session.run(inputs).use { res ->
+                val condTensor = res[0] as OnnxTensor
+                val condFb = condTensor.floatBuffer
+                val condArr = FloatArray(condFb.remaining())
+                condFb.get(condArr)
+                val condData = FloatTensorData(condArr, condTensor.info.shape)
+
+                val eosTensor = res[1] as OnnxTensor
+                val eosLogit = eosTensor.floatBuffer.get(0)
+
+                val outNames = session.outputNames.toList()
+                for (idx in 2 until outNames.size) {
+                    val outName = outNames[idx]
+                    val stateKey = outName.removePrefix("out_")
+                    nextStates[stateKey] = cloneTensor(env, res[idx] as OnnxTensor)
+                }
+                (condData to eosLogit) to nextStates
+            }
+        } finally {
+            seqTensor.close()
+            embTensor.close()
+            states.values.forEach { runCatching { it.close() } }
+        }
+    }
+
+    private fun runFlowHead(
+        env: OrtEnvironment,
+        session: OrtSession,
+        cond: FloatTensorData,
+        ldim: Int,
+        rng: Random
+    ): FloatArray {
+        val std = sqrt(config.temperature.toDouble()).toFloat()
+        val x = FloatArray(ldim) { nextGaussian(rng) * std }
+        val steps = config.lsdSteps
+        val dt = 1.0f / steps.toFloat()
+        val inputNames = session.inputNames
+
+        val cTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(cond.data), cond.shape)
+        try {
+            for (i in 0 until steps) {
+                val sVal = i * dt
+                val tVal = (i + 1) * dt
+                val xTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(x), longArrayOf(1L, ldim.toLong()))
+                val sTensor = if ("s" in inputNames) {
+                    OnnxTensor.createTensor(env, FloatBuffer.wrap(floatArrayOf(sVal)), longArrayOf(1L, 1L))
+                } else null
+                val tTensor = if ("t" in inputNames) {
+                    OnnxTensor.createTensor(env, FloatBuffer.wrap(floatArrayOf(tVal)), longArrayOf(1L, 1L))
+                } else null
+
+                try {
+                    val feed = HashMap<String, OnnxTensor>(4)
+                    feed["c"] = cTensor
+                    feed["x"] = xTensor
+                    if (sTensor != null) feed["s"] = sTensor
+                    if (tTensor != null) feed["t"] = tTensor
+
+                    session.run(feed).use { res ->
+                        val outTensor = res[0] as OnnxTensor
+                        val fb = outTensor.floatBuffer
+                        val v = FloatArray(fb.remaining())
+                        fb.get(v)
+                        for (j in 0 until ldim) {
+                            x[j] += v[j] * dt
+                        }
+                    }
+                } finally {
+                    xTensor.close()
+                    sTensor?.close()
+                    tTensor?.close()
+                }
+            }
+        } finally {
+            cTensor.close()
+        }
+        return x
+    }
+
+    private fun initZeroStates(
+        env: OrtEnvironment,
+        session: OrtSession,
+        skipNames: Set<String>
+    ): Map<String, OnnxTensor> {
+        val map = LinkedHashMap<String, OnnxTensor>()
+        for ((name, nodeInfo) in session.inputInfo) {
+            if (name in skipNames) continue
+            val tInfo = nodeInfo.info as? TensorInfo ?: continue
+            val concreteShape = LongArray(tInfo.shape.size) { idx ->
+                val d = tInfo.shape[idx]
+                if (d < 0L) 0L else d
+            }
+            val numElems = concreteShape.fold(1L) { acc, d -> acc * d }.toInt()
+            val tensor = when (tInfo.type) {
+                OnnxJavaType.INT64 -> OnnxTensor.createTensor(env, LongBuffer.wrap(LongArray(numElems)), concreteShape)
+                OnnxJavaType.INT32 -> OnnxTensor.createTensor(env, IntBuffer.wrap(IntArray(numElems)), concreteShape)
+                else -> OnnxTensor.createTensor(env, FloatBuffer.wrap(FloatArray(numElems)), concreteShape)
+            }
+            map[name] = tensor
+        }
+        return map
+    }
+
+    private fun cloneTensor(env: OrtEnvironment, source: OnnxTensor): OnnxTensor {
+        val info = source.info
+        val shape = info.shape
+        return when (info.type) {
+            OnnxJavaType.INT64 -> {
+                val lb = source.longBuffer
+                val arr = LongArray(lb.remaining())
+                lb.get(arr)
+                OnnxTensor.createTensor(env, LongBuffer.wrap(arr), shape)
+            }
+            OnnxJavaType.INT32 -> {
+                val ib = source.intBuffer
+                val arr = IntArray(ib.remaining())
+                ib.get(arr)
+                OnnxTensor.createTensor(env, IntBuffer.wrap(arr), shape)
+            }
+            else -> {
+                val fb = source.floatBuffer
+                val arr = FloatArray(fb.remaining())
+                fb.get(arr)
+                OnnxTensor.createTensor(env, FloatBuffer.wrap(arr), shape)
+            }
+        }
+    }
+
+    private fun nextGaussian(rng: Random): Float {
+        val u1 = rng.nextDouble().coerceAtLeast(1e-7)
+        val u2 = rng.nextDouble()
+        return (sqrt(-2.0 * ln(u1)) * cos(2.0 * Math.PI * u2)).toFloat()
+    }
+
+    /**
+     * Downloads a zipped Cilla-Mini ONNX bundle from a user-provided URL and extracts it into modelsDir.
+     */
+    suspend fun downloadAndExtractBundle(bundleUrl: String): Result<CillaModelStatus> = withContext(Dispatchers.IO) {
+        val trimmed = bundleUrl.trim()
+        if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid bundle URL"))
+        }
+        val tmpZip = File(modelsDir, "cilla_bundle_download.zip.tmp")
+        try {
+            modelsDir.mkdirs()
+            val conn = (URL(trimmed).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 20_000
+                readTimeout = 180_000
+                instanceFollowRedirects = true
+            }
+            if (conn.responseCode !in 200..299) {
+                return@withContext Result.failure(IllegalStateException("HTTP ${conn.responseCode}"))
+            }
+            conn.inputStream.use { input ->
+                FileOutputStream(tmpZip).use { out -> input.copyTo(out) }
+            }
+            val extracted = extractZipIntoModelsDir(tmpZip)
+            tmpZip.delete()
+            close() // force reload on next synthesis
+            if (extracted.isReady) {
+                Result.success(extracted)
+            } else {
+                Result.failure(
+                    IllegalStateException("Bundle missing files: ${extracted.missingFiles.joinToString(", ")}")
+                )
+            }
+        } catch (e: Exception) {
+            runCatching { tmpZip.delete() }
+            Result.failure(e)
+        }
+    }
+
+    fun extractZipIntoModelsDir(zipFile: File): CillaModelStatus {
+        modelsDir.mkdirs()
+        ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory) {
+                    val fileName = File(entry.name).name
+                    if (fileName in ALLOWED_IMPORT_FILES) {
+                        val dest = File(modelsDir, fileName)
+                        FileOutputStream(dest).use { out -> zis.copyTo(out) }
+                    }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+        close()
+        return inspectStatus()
+    }
+
+    companion object {
+        const val FILE_MIMI_ENCODER = "mimi_encoder.onnx"
+        const val FILE_TEXT_CONDITIONER = "text_conditioner.onnx"
+        const val FILE_FLOW_LM_MAIN = "flow_lm_main.onnx"
+        const val FILE_FLOW_LM_FLOW = "flow_lm_flow.onnx"
+        const val FILE_MIMI_DECODER = "mimi_decoder.onnx"
+        const val FILE_TOKENIZER = "tokenizer.json"
+        const val FILE_CONFIG = "cilla_config.json"
+
+        val REQUIRED_FILES = listOf(
+            FILE_MIMI_ENCODER,
+            FILE_TEXT_CONDITIONER,
+            FILE_FLOW_LM_MAIN,
+            FILE_FLOW_LM_FLOW,
+            FILE_MIMI_DECODER,
+            FILE_TOKENIZER
+        )
+
+        val ALLOWED_IMPORT_FILES = (REQUIRED_FILES + FILE_CONFIG).toSet()
+
+        fun splitPersianForCilla(text: String, maxChars: Int = 220): List<String> {
+            val cleaned = SentencePieceUnigramTokenizer.normalizePersianForCilla(text)
+            if (cleaned.isEmpty()) return emptyList()
+            if (cleaned.length <= maxChars) return listOf(cleaned)
+
+            val chunks = mutableListOf<String>()
+            val sentences = cleaned.split(Regex("(?<=[.!؟?؛\n])\\s+"))
+            val current = StringBuilder()
+
+            for (sentence in sentences) {
+                val s = sentence.trim()
+                if (s.isEmpty()) continue
+                if (current.isNotEmpty() && current.length + s.length + 1 > maxChars) {
+                    chunks.add(current.toString().trim())
+                    current.clear()
+                }
+                if (s.length <= maxChars) {
+                    if (current.isNotEmpty()) current.append(' ')
+                    current.append(s)
+                } else {
+                    // Hard-wrap long sentence at word boundaries
+                    val words = s.split(' ')
+                    for (w in words) {
+                        if (current.isNotEmpty() && current.length + w.length + 1 > maxChars) {
+                            chunks.add(current.toString().trim())
+                            current.clear()
+                        }
+                        if (current.isNotEmpty()) current.append(' ')
+                        current.append(w)
+                    }
+                }
+            }
+            if (current.isNotEmpty()) {
+                chunks.add(current.toString().trim())
+            }
+            return chunks
+        }
+
+        fun readWavAsMono24kFloat(wavFile: File, targetRate: Int = 24000, maxSeconds: Int = 15): FloatArray? {
+            return try {
+                val bytes = wavFile.readBytes()
+                if (bytes.size < 44) return null
+                val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+                if (String(bytes, 0, 4, Charsets.US_ASCII) != "RIFF") return null
+
+                var pos = 12
+                var channels = 1
+                var sampleRate = targetRate
+                var bitsPerSample = 16
+                var dataOffset = -1
+                var dataSize = 0
+
+                while (pos + 8 <= bytes.size) {
+                    val chunkId = String(bytes, pos, 4, Charsets.US_ASCII)
+                    val chunkSize = bb.getInt(pos + 4)
+                    val payloadPos = pos + 8
+                    if (chunkId == "fmt " && payloadPos + 16 <= bytes.size) {
+                        channels = bb.getShort(payloadPos + 2).toInt().coerceAtLeast(1)
+                        sampleRate = bb.getInt(payloadPos + 4).coerceAtLeast(8000)
+                        bitsPerSample = bb.getShort(payloadPos + 14).toInt()
+                    } else if (chunkId == "data") {
+                        dataOffset = payloadPos
+                        dataSize = chunkSize.coerceAtMost(bytes.size - payloadPos)
+                        break
+                    }
+                    pos = payloadPos + chunkSize + (chunkSize and 1)
+                }
+
+                if (dataOffset < 0 || dataSize <= 0 || bitsPerSample != 16) return null
+                val totalFrames = dataSize / (2 * channels)
+                val maxFrames = minOf(totalFrames, sampleRate * maxSeconds)
+                val mono = FloatArray(maxFrames)
+
+                for (i in 0 until maxFrames) {
+                    var sum = 0f
+                    for (ch in 0 until channels) {
+                        val byteIdx = dataOffset + (i * channels + ch) * 2
+                        val sample = bb.getShort(byteIdx).toFloat() / 32768f
+                        sum += sample
+                    }
+                    mono[i] = sum / channels
+                }
+
+                if (sampleRate == targetRate) {
+                    mono
+                } else {
+                    resampleLinear(mono, sampleRate, targetRate)
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        fun resampleLinear(input: FloatArray, srcRate: Int, dstRate: Int): FloatArray {
+            if (input.isEmpty() || srcRate == dstRate) return input
+            val outLen = ((input.size.toLong() * dstRate) / srcRate).toInt().coerceAtLeast(1)
+            val output = FloatArray(outLen)
+            val ratio = srcRate.toDouble() / dstRate.toDouble()
+            for (i in 0 until outLen) {
+                val srcPos = i * ratio
+                val idx = srcPos.toInt().coerceIn(0, input.lastIndex)
+                val nextIdx = (idx + 1).coerceAtMost(input.lastIndex)
+                val frac = (srcPos - idx).toFloat()
+                output[i] = input[idx] * (1f - frac) + input[nextIdx] * frac
+            }
+            return output
+        }
+
+        private fun writeFloatSamplesAsPcm16(samples: FloatArray, out: ByteArrayOutputStream) {
+            val buf = ByteArray(samples.size * 2)
+            for (i in samples.indices) {
+                val clamped = samples[i].coerceIn(-1f, 1f)
+                val s = (clamped * 32767f).roundToInt().coerceIn(-32768, 32767)
+                buf[i * 2] = (s and 0xFF).toByte()
+                buf[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+            }
+            out.write(buf)
+        }
+
+        fun writeWavFile(destFile: File, pcmData: ByteArray, sampleRate: Int, channels: Int) {
+            val byteRate = sampleRate * channels * 2
+            val totalDataLen = pcmData.size + 36
+            val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+                put("RIFF".toByteArray(Charsets.US_ASCII))
+                putInt(totalDataLen)
+                put("WAVE".toByteArray(Charsets.US_ASCII))
+                put("fmt ".toByteArray(Charsets.US_ASCII))
+                putInt(16)
+                putShort(1)
+                putShort(channels.toShort())
+                putInt(sampleRate)
+                putInt(byteRate)
+                putShort((channels * 2).toShort())
+                putShort(16)
+                put("data".toByteArray(Charsets.US_ASCII))
+                putInt(pcmData.size)
+            }.array()
+
+            FileOutputStream(destFile).use { out ->
+                out.write(header)
+                out.write(pcmData)
+                out.flush()
+            }
+        }
+    }
+}
