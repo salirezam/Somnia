@@ -1876,20 +1876,31 @@ class SomniaCloudGenerator(
                 }
             }
 
-            // 2. Split story into short chunks (<= 100 chars) so every request finishes
-            // well under Cloudflare Quick Tunnel's 100-second proxy timeout (~15-45s per chunk on CPU).
-            val chunks = splitTextIntoChunks(storyText, maxChars = 100)
+            // 2. Strip synthetic diacritics (Raavi runs its own Persian G2P) and split into short chunks (<= 100 chars)
+            // so every request finishes well under Cloudflare Quick Tunnel's 100-second proxy timeout.
+            val cleanForRaavi = storyText
+                .replace(Regex("[\\u064B-\\u065F\\u0670]"), "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            val chunks = splitTextIntoChunks(cleanForRaavi, maxChars = 100)
             if (chunks.isEmpty() || cancelToken?.isCancelled == true) {
                 if (chunks.isEmpty()) lastRaaviErrorDetail = "Story text is empty"
                 return false
             }
 
-            // 3. Synthesize chunks
+            // 3. Synthesize chunks (with 1 automatic retry per chunk for transient tunnel glitches)
             for ((idx, chunk) in chunks.withIndex()) {
                 if (cancelToken?.isCancelled == true) return false
-                val audioId = requestRaaviTts(chunk, chosenVoice, baseUrl, timeoutSeconds, cancelToken, idx + 1, chunks.size)
-                    ?: return false
-                if (cancelToken?.isCancelled == true) return false
+                var audioId: String? = null
+                for (attempt in 1..2) {
+                    if (cancelToken?.isCancelled == true) return false
+                    audioId = requestRaaviTts(chunk, chosenVoice, baseUrl, timeoutSeconds, cancelToken, idx + 1, chunks.size)
+                    if (audioId != null) break
+                    if (attempt < 2 && cancelToken?.isCancelled != true) {
+                        Thread.sleep(1500)
+                    }
+                }
+                if (audioId == null || cancelToken?.isCancelled == true) return false
 
                 val chunkDest = if (chunks.size == 1) {
                     destAudioFile
@@ -1898,7 +1909,15 @@ class SomniaCloudGenerator(
                         tempChunkFiles.add(it)
                     }
                 }
-                val ok = downloadRaaviAudio(audioId, chunkDest, baseUrl, timeoutSeconds, cancelToken, idx + 1, chunks.size)
+                var ok = false
+                for (attempt in 1..2) {
+                    if (cancelToken?.isCancelled == true) return false
+                    ok = downloadRaaviAudio(audioId, chunkDest, baseUrl, timeoutSeconds, cancelToken, idx + 1, chunks.size)
+                    if (ok && chunkDest.exists() && chunkDest.length() > 512) break
+                    if (attempt < 2 && cancelToken?.isCancelled != true) {
+                        Thread.sleep(1000)
+                    }
+                }
                 if (!ok || cancelToken?.isCancelled == true || !chunkDest.exists() || chunkDest.length() <= 512) {
                     if (lastRaaviErrorDetail == null && cancelToken?.isCancelled != true) {
                         lastRaaviErrorDetail = "Audio chunk ${idx + 1}/${chunks.size} empty or invalid"
