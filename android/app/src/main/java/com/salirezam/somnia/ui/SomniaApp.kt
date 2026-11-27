@@ -324,8 +324,8 @@ fun SomniaApp(
                         if (raaviUrl.isNotBlank()) viewModel.setRaaviServerUrl(raaviUrl)
                         viewModel.regenerateStoryVoice(activeStory.id, voiceIds, engine)
                     },
-                    onRegenerateCovers = { engine ->
-                        viewModel.regenerateStoryCovers(activeStory.id, engine)
+                    onRegenerateCovers = { engine, apiKey ->
+                        viewModel.regenerateStoryCovers(activeStory.id, engine, apiKey)
                     },
                     onSaveVoiceGeminiId = { voiceId, geminiId ->
                         val v = state.voices.find { it.id == voiceId }
@@ -1131,7 +1131,7 @@ private fun NowPlayingSheet(
     onCycleSleepTimer: () -> Unit,
     onSelectVoice: (String) -> Unit,
     onRegenerateVoice: (List<String>, VoiceEngine, String, String) -> Unit,
-    onRegenerateCovers: (CoverEngine) -> Unit,
+    onRegenerateCovers: (CoverEngine, String) -> Unit,
     onVocalizeStoryText: (String, Boolean, VoiceEngine) -> Unit,
     onSaveVoiceGeminiId: (String, String) -> Unit = { _, _ -> },
     canDeleteStory: Boolean,
@@ -1776,6 +1776,7 @@ private fun NowPlayingSheet(
                         CoverEngine.entries.forEach { engine ->
                             val isSelected = engine == chosenCoverEngine
                             val engineIcon = when (engine) {
+                                CoverEngine.GEMINI_IMAGE -> Icons.Outlined.AutoAwesome
                                 CoverEngine.SOMNIA_CARTOON -> Icons.Outlined.Palette
                                 CoverEngine.POLLINATIONS_AI -> Icons.Outlined.Image
                             }
@@ -1829,6 +1830,36 @@ private fun NowPlayingSheet(
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
+                        }
+
+                        if (chosenCoverEngine == CoverEngine.GEMINI_IMAGE) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = apiKeyDraft,
+                                onValueChange = { apiKeyDraft = it },
+                                label = {
+                                    Text(
+                                        text = if (isFa) "کلید API جمینای (Google AI Studio)" else "Gemini API Key (Google AI Studio)",
+                                        color = colors.textSecondary
+                                    )
+                                },
+                                placeholder = {
+                                    Text(text = "AIza...", color = colors.textSecondary.copy(alpha = 0.6f))
+                                },
+                                supportingText = {
+                                    Text(
+                                        text = if (isFa) {
+                                            "با یک درخواست Gemini Image، هر ۴ صحنه قصه هماهنگ با متن داستان ساخته می‌شود."
+                                        } else {
+                                            "Generates all 4 story-matched illustrations in one Gemini Image request."
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary
+                                    )
+                                },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                     }
                 } else {
@@ -2061,7 +2092,7 @@ private fun NowPlayingSheet(
                         val chosenIds = voices.map { it.id }.filter { it in selectedRegenVoiceIds }
                         confirmTarget = null
                         when (action) {
-                            RegenerateConfirmTarget.COVERS -> onRegenerateCovers(chosenCoverEngine)
+                            RegenerateConfirmTarget.COVERS -> onRegenerateCovers(chosenCoverEngine, apiKeyDraft)
                             RegenerateConfirmTarget.VOICE -> onRegenerateVoice(chosenIds, chosenVoiceEngine, apiKeyDraft, raaviUrlDraft)
                             RegenerateConfirmTarget.VOCALIZE ->
                                 onVocalizeStoryText(apiKeyDraft, alsoRegenVoiceAfterVocalize, chosenVoiceEngine)

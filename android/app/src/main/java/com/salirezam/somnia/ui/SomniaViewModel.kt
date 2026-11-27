@@ -753,9 +753,13 @@ class SomniaViewModel : ViewModel() {
 
     fun regenerateStoryCovers(
         storyId: String,
-        engine: CoverEngine = _state.value.selectedCoverEngine
+        engine: CoverEngine = _state.value.selectedCoverEngine,
+        geminiApiKeyOverride: String = ""
     ) {
         val somniaStorage = storage ?: return
+        if (geminiApiKeyOverride.isNotBlank()) {
+            setGeminiApiKey(geminiApiKeyOverride)
+        }
         updateAndPersist {
             it.copy(
                 selectedCoverEngine = engine,
@@ -776,12 +780,21 @@ class SomniaViewModel : ViewModel() {
                 )
                 val isFa = _state.value.uiLanguage == StoryLanguage.FA
                 val engineName = engine.displayName(_state.value.uiLanguage)
+                val detail = cloudGenerator.lastCoverErrorDetail
                 val msg = if (generatedCount > 0) {
                     if (isFa) "هر $generatedCount تصویر صحنه‌های قصه با «$engineName» ساخته شد."
-                    else "Generated all $generatedCount scene photos with \"$engineName\"."
+                    else "Generated all $generatedCount scene illustrations with \"$engineName\"."
+                } else if (engine == CoverEngine.GEMINI_IMAGE && _state.value.geminiApiKey.isBlank()) {
+                    if (isFa) "برای استفاده از تصویرساز Gemini لطفاً کلید API جمینای را وارد کنید."
+                    else "Please enter your Gemini API key to use Google Gemini Image."
                 } else {
-                    if (isFa) "موتور «$engineName» خطا داد یا سهمیه سرور تمام شده است؛ موتور دیگری را انتخاب کنید."
-                    else "Engine \"$engineName\" failed or is rate-limited; please select another engine."
+                    if (isFa) {
+                        val suffix = if (!detail.isNullOrBlank()) " ($detail)" else ""
+                        "موتور «$engineName» خطا داد یا سهمیه تمام شده است$suffix"
+                    } else {
+                        val suffix = if (!detail.isNullOrBlank()) " ($detail)" else ""
+                        "Engine \"$engineName\" failed or hit quota$suffix"
+                    }
                 }
                 _state.update { it.copy(lastGenerationMessage = msg) }
             } finally {
@@ -1223,7 +1236,10 @@ class SomniaViewModel : ViewModel() {
             destFiles = destFiles,
             baseMotif = story.illustration.motif,
             variationSeed = variationSeed,
-            engine = engine
+            engine = engine,
+            storyTitle = story.title,
+            storyText = story.text,
+            geminiApiKey = _state.value.geminiApiKey
         )
         if (successCount > 0) {
             updateStoryById(storyId) { s ->

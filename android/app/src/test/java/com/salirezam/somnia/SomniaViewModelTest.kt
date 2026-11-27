@@ -470,4 +470,17 @@ class SomniaViewModelTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun geminiImageCoverEngineResolutionAndPromptWork() {
+        assertEquals(CoverEngine.GEMINI_IMAGE, CoverEngine.fromKey("gemini_image"))
+        val prompt = com.salirezam.somnia.network.SomniaCloudGenerator.buildGeminiStoryGridPrompt(
+            storyTitle = "خرگوش نقره‌ای",
+            storyText = "یکی بود یکی نبود، خرگوش کوچکی زیر نور ستاره‌ها به دنبال ماه می‌گشت.",
+            baseMotif = com.salirezam.somnia.model.IllustrationMotif.SILVER_BUNNY
+        )
+        assertTrue(prompt.contains("خرگوش نقره‌ای"))
+        assertTrue(prompt.contains("2x2"))
+        assertTrue(prompt.contains("zero text"))
+    }
 }

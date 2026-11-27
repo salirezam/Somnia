@@ -82,6 +82,13 @@ enum class CoverEngine(
     val descFa: String,
     val descEn: String
 ) {
+    GEMINI_IMAGE(
+        key = "gemini_image",
+        labelFa = "تصویرساز هوشمند جمینای (Gemini Image)",
+        labelEn = "Google Gemini Image (AI Storybook)",
+        descFa = "ساخت ۴ تصویر قصه‌گوی باکیفیت و هماهنگ با متن قصه با مدل تصویری Gemini",
+        descEn = "Rich 4-scene storybook illustrations tailored to your story via Gemini Image API"
+    ),
     SOMNIA_CARTOON(
         key = "somnia_cartoon",
         labelFa = "تصویرساز کارتونی سومنیا (آفلاین و سریع)",

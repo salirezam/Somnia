@@ -77,15 +77,32 @@ class CancellationToken {
 class SomniaCloudGenerator(
     private val baseUrl: String = DEFAULT_OMNIVOICE_SPACE_URL
 ) {
+    @Volatile
+    var lastCoverErrorDetail: String? = null
+        private set
+
     suspend fun generateAllSceneCovers(
         scenes: List<StoryScene>,
         destFiles: List<File>,
         baseMotif: IllustrationMotif,
         variationSeed: Int = 0,
-        engine: CoverEngine = CoverEngine.SOMNIA_CARTOON
+        engine: CoverEngine = CoverEngine.SOMNIA_CARTOON,
+        storyTitle: String = "",
+        storyText: String = "",
+        geminiApiKey: String = ""
     ): Int = withContext(Dispatchers.IO) {
+        lastCoverErrorDetail = null
         if (scenes.isEmpty() || destFiles.size < scenes.size) return@withContext 0
         when (engine) {
+            CoverEngine.GEMINI_IMAGE -> {
+                tryGeminiFourPanelGrid(
+                    storyTitle = storyTitle,
+                    storyText = storyText,
+                    baseMotif = baseMotif,
+                    destFiles = destFiles.take(scenes.size),
+                    geminiApiKey = geminiApiKey
+                )
+            }
             CoverEngine.SOMNIA_CARTOON -> {
                 var count = 0
                 scenes.forEachIndexed { idx, scene ->
@@ -118,10 +135,16 @@ class SomniaCloudGenerator(
         motif: IllustrationMotif = IllustrationMotif.SLEEPING_FOX,
         sceneIndex: Int = 0,
         totalScenes: Int = 4,
-        engine: CoverEngine = CoverEngine.SOMNIA_CARTOON
+        engine: CoverEngine = CoverEngine.SOMNIA_CARTOON,
+        geminiApiKey: String = ""
     ): Boolean = withContext(Dispatchers.IO) {
         try {
             when (engine) {
+                CoverEngine.GEMINI_IMAGE -> tryGeminiSingleCover(
+                    prompt = prompt,
+                    destFile = destFile,
+                    geminiApiKey = geminiApiKey
+                )
                 CoverEngine.SOMNIA_CARTOON -> renderStorybookCartoonBitmap(
                     prompt = prompt,
                     motif = motif,
@@ -139,6 +162,161 @@ class SomniaCloudGenerator(
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun tryGeminiFourPanelGrid(
+        storyTitle: String,
+        storyText: String,
+        baseMotif: IllustrationMotif,
+        destFiles: List<File>,
+        geminiApiKey: String
+    ): Int {
+        val cleanKey = geminiApiKey.trim()
+        if (cleanKey.isEmpty()) {
+            lastCoverErrorDetail = "Gemini API key is empty"
+            return 0
+        }
+        val prompt = buildGeminiStoryGridPrompt(storyTitle, storyText, baseMotif)
+        val imageBytes = callGeminiImageApi(prompt, cleanKey) ?: return 0
+        val fullBmp = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size) ?: return 0
+        return try {
+            val halfW = (fullBmp.width / 2).coerceAtLeast(1)
+            val halfH = (fullBmp.height / 2).coerceAtLeast(1)
+            val quadrants = listOf(
+                Pair(0, 0),
+                Pair(halfW, 0),
+                Pair(0, halfH),
+                Pair(halfW, halfH)
+            )
+            var saved = 0
+            for (i in destFiles.indices) {
+                if (i >= quadrants.size) break
+                val (x, y) = quadrants[i]
+                val cropW = minOf(halfW, fullBmp.width - x).coerceAtLeast(1)
+                val cropH = minOf(halfH, fullBmp.height - y).coerceAtLeast(1)
+                val panel = Bitmap.createBitmap(fullBmp, x, y, cropW, cropH)
+                try {
+                    FileOutputStream(destFiles[i]).use { out ->
+                        panel.compress(Bitmap.CompressFormat.JPEG, 94, out)
+                        out.flush()
+                    }
+                    if (destFiles[i].exists() && destFiles[i].length() > 1024) {
+                        saved += 1
+                    }
+                } finally {
+                    panel.recycle()
+                }
+            }
+            saved
+        } finally {
+            fullBmp.recycle()
+        }
+    }
+
+    private fun tryGeminiSingleCover(
+        prompt: String,
+        destFile: File,
+        geminiApiKey: String
+    ): Boolean {
+        val cleanKey = geminiApiKey.trim()
+        if (cleanKey.isEmpty()) {
+            lastCoverErrorDetail = "Gemini API key is empty"
+            return false
+        }
+        val styledPrompt = "Warm cozy children's bedtime storybook illustration, soft painterly gouache & watercolor lighting, no text, no letters: $prompt"
+        val imageBytes = callGeminiImageApi(styledPrompt, cleanKey) ?: return false
+        val bmp = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size) ?: return false
+        return try {
+            FileOutputStream(destFile).use { out ->
+                bmp.compress(Bitmap.CompressFormat.JPEG, 94, out)
+                out.flush()
+            }
+            destFile.exists() && destFile.length() > 1024
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    private fun callGeminiImageApi(prompt: String, apiKey: String): ByteArray? {
+        val models = listOf(
+            "gemini-2.5-flash-image",
+            "gemini-2.0-flash-exp-image-generation",
+            "gemini-2.5-flash-image-preview"
+        )
+        for (model in models) {
+            try {
+                val endpoint = URL(
+                    "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=${URLEncoder.encode(apiKey, "UTF-8")}"
+                )
+                val body = JSONObject().apply {
+                    put(
+                        "contents",
+                        JSONArray().put(
+                            JSONObject().put(
+                                "parts",
+                                JSONArray().put(JSONObject().put("text", prompt))
+                            )
+                        )
+                    )
+                    put(
+                        "generationConfig",
+                        JSONObject().put(
+                            "responseModalities",
+                            JSONArray().put("IMAGE").put("TEXT")
+                        )
+                    )
+                }
+
+                val conn = (endpoint.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 25_000
+                    readTimeout = 75_000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                }
+                conn.outputStream.use { out ->
+                    out.write(body.toString().toByteArray(Charsets.UTF_8))
+                }
+
+                val code = conn.responseCode
+                val rawResp = (if (code in 200..299) conn.inputStream else conn.errorStream)?.use {
+                    BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText()
+                }.orEmpty()
+
+                if (code !in 200..299) {
+                    val errMsg = runCatching {
+                        JSONObject(rawResp).optJSONObject("error")?.optString("message")
+                    }.getOrNull()
+                    lastCoverErrorDetail = "HTTP $code ($model): ${errMsg ?: rawResp.take(140)}"
+                    continue
+                }
+
+                val root = JSONObject(rawResp)
+                val candidates = root.optJSONArray("candidates") ?: continue
+                for (cIdx in 0 until candidates.length()) {
+                    val parts = candidates.optJSONObject(cIdx)
+                        ?.optJSONObject("content")
+                        ?.optJSONArray("parts") ?: continue
+                    for (pIdx in 0 until parts.length()) {
+                        val part = parts.optJSONObject(pIdx) ?: continue
+                        val inlineData = part.optJSONObject("inlineData")
+                            ?: part.optJSONObject("inline_data")
+                            ?: continue
+                        val b64 = inlineData.optString("data", "")
+                        if (b64.length > 200) {
+                            val decoded = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                            if (decoded.size > 1024) {
+                                lastCoverErrorDetail = null
+                                return decoded
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                lastCoverErrorDetail = e.localizedMessage ?: e.javaClass.simpleName
+            }
+        }
+        return null
     }
 
     private fun tryPollinationsFourPanelGrid(
@@ -1492,6 +1670,35 @@ class SomniaCloudGenerator(
     companion object {
         const val DEFAULT_RAAVI_SERVER_URL = "https://raavi-alireza.duckdns.org"
         const val DEFAULT_RAAVI_TIMEOUT_SECONDS = 300
+
+        fun buildGeminiStoryGridPrompt(
+            storyTitle: String,
+            storyText: String,
+            baseMotif: IllustrationMotif
+        ): String {
+            val fallbackHero = when (baseMotif) {
+                IllustrationMotif.SILVER_BUNNY -> "a gentle little cream-white bunny"
+                IllustrationMotif.MOON_BEAR -> "a cozy little brown bear cub with a knitted scarf"
+                IllustrationMotif.STARLIGHT_OWL -> "a wise gentle silver-feathered owl with a warm lantern"
+                IllustrationMotif.SLEEPING_FOX -> "a cute little woodland fox with a fluffy tail"
+            }
+            val cleanTitle = storyTitle.trim()
+            val excerpt = storyText.replace(Regex("\\s+"), " ").trim().take(420)
+            val storyContext = buildString {
+                if (cleanTitle.isNotEmpty()) append("Story title: \"$cleanTitle\". ")
+                if (excerpt.isNotEmpty()) append("Story summary: $excerpt. ")
+                if (cleanTitle.isEmpty() && excerpt.isEmpty()) append("Hero: $fallbackHero. ")
+            }
+            return "Create a seamless edge-to-edge 2x2 four-panel square grid (no white borders, no margins, no frames, no captions, no text or letters anywhere) " +
+                "of enchanting, warm children's bedtime storybook illustrations in lush Pixar/Studio Ghibli gouache watercolor style. " +
+                storyContext +
+                "Depict 4 sequential moments from this story with consistent characters and magical twilight lighting: " +
+                "top-left panel = beginning of the story at warm golden dusk; " +
+                "top-right panel = the gentle journey or discovery under a starry sky; " +
+                "bottom-left panel = a magical heartwarming moment glowing with soft warm light; " +
+                "bottom-right panel = peaceful cozy bedtime ending fast asleep under twinkling stars. " +
+                "Strictly zero text, zero speech bubbles, zero borders."
+        }
 
         fun normalizeRaaviUrl(url: String): String {
             val trimmed = url.trim()
