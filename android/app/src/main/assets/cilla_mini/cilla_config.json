@@ -1,5 +1,5 @@
 {
-  "bundle_version": 3,
+  "bundle_version": 4,
   "model_repo": "mehdi-hf/cilla-mini",
   "sample_rate": 24000,
   "frame_size": 1920,
@@ -11,5 +11,5 @@
   "eos_threshold": -2.0,
   "min_frames": 6,
   "max_frames_per_chunk": 350,
-  "quantized_int8": true
+  "quantized_int8": false
 }

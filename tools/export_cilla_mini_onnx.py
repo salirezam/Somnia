@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 
-BUNDLE_VERSION = 3
+BUNDLE_VERSION = 4
 ENCODER_FRAMES = 64  # 64 * 1920 = 122,880 samples = 5.12 seconds at 24 kHz
 
 
