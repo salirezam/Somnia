@@ -350,6 +350,10 @@ def verify_bundle(out_dir: Path, sp_processor: Any) -> None:
     empty_emb = np.zeros((1, 0, text_emb.shape[2]), dtype=np.float32)
     latents = []
     eos_hit = -1
+    flow_sess = sessions["flow_lm_flow.onnx"]
+    flow_in_names = {i.name for i in flow_sess.get_inputs()}
+    flow_type = cfg.get("flow_type", "drifting")
+    lsd_steps = int(cfg.get("lsd_steps", 1))
     for step in range(120):
         res = lm_sess.run(
             None,
@@ -361,8 +365,20 @@ def verify_bundle(out_dir: Path, sp_processor: Any) -> None:
         if step >= 6 and eos_logit > eos_thresh:
             eos_hit = step
             break
-        noise = rng.normal(0.0, np.sqrt(temp), size=(1, ldim)).astype(np.float32)
-        nxt = sessions["flow_lm_flow.onnx"].run(None, {"c": cond, "x": noise})[0]
+        x = rng.normal(0.0, np.sqrt(temp), size=(1, ldim)).astype(np.float32)
+        if flow_type == "drifting":
+            nxt = flow_sess.run(None, {"c": cond, "x": x})[0]
+        else:
+            dt = 1.0 / lsd_steps
+            for s_i in range(lsd_steps):
+                feed = {"c": cond, "x": x}
+                if "s" in flow_in_names:
+                    feed["s"] = np.array([[s_i * dt]], dtype=np.float32)
+                if "t" in flow_in_names:
+                    feed["t"] = np.array([[(s_i + 1) * dt]], dtype=np.float32)
+                v = flow_sess.run(None, feed)[0]
+                x = x + v * dt
+            nxt = x
         latents.append(nxt)
         cur_lat = nxt[:, None, :]
 
@@ -546,29 +562,53 @@ def main() -> int:
     maybe_quantize_linear(out_dir / "flow_lm_main.onnx", args.quantize_int8)
     print(f"[OK] Exported flow_lm_main.onnx ({(out_dir / 'flow_lm_main.onnx').stat().st_size / 1048576:.2f} MB)")
 
-    # 5. Export flow_lm_flow.onnx (kept FP32 — tiny ~2.2 MB, exact parity)
+    # 5. Export flow_lm_flow.onnx (kept FP32 — exact parity for both drifting & LSD heads)
     print(f"[INFO] Exporting flow_lm_flow.onnx (FP32, flow_type={flow_type})...")
 
-    class DriftingFlowWrapper(nn.Module):
-        def __init__(self, flow_net: nn.Module):
-            super().__init__()
-            self.flow_net = flow_net
+    if flow_type in ("drifting", "pointwise"):
+        class DriftingFlowWrapper(nn.Module):
+            def __init__(self, flow_net: nn.Module):
+                super().__init__()
+                self.flow_net = flow_net
 
-        def forward(self, c: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
-            return self.flow_net(c, x)
+            def forward(self, c: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+                return self.flow_net(c, x)
 
-    dummy_c = torch.zeros(1, z_dim, dtype=torch.float32)
-    dummy_x = torch.randn(1, latent_dim, dtype=torch.float32)
-    with torch.no_grad():
-        torch.onnx.export(
-            DriftingFlowWrapper(flow_lm.flow_net).eval(),
-            (dummy_c, dummy_x),
-            str(out_dir / "flow_lm_flow.onnx"),
-            opset_version=args.opset,
-            dynamo=False,
-            input_names=["c", "x"],
-            output_names=["latent"],
-        )
+        dummy_c = torch.zeros(1, z_dim, dtype=torch.float32)
+        dummy_x = torch.randn(1, latent_dim, dtype=torch.float32)
+        with torch.no_grad():
+            torch.onnx.export(
+                DriftingFlowWrapper(flow_lm.flow_net).eval(),
+                (dummy_c, dummy_x),
+                str(out_dir / "flow_lm_flow.onnx"),
+                opset_version=args.opset,
+                dynamo=False,
+                input_names=["c", "x"],
+                output_names=["latent"],
+            )
+    else:
+        class LsdFlowWrapper(nn.Module):
+            def __init__(self, flow_net: nn.Module):
+                super().__init__()
+                self.flow_net = flow_net
+
+            def forward(self, c: torch.Tensor, s: torch.Tensor, t: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+                return self.flow_net(c, s, t, x)
+
+        dummy_c = torch.zeros(1, z_dim, dtype=torch.float32)
+        dummy_s = torch.zeros(1, 1, dtype=torch.float32)
+        dummy_t = torch.ones(1, 1, dtype=torch.float32)
+        dummy_x = torch.randn(1, latent_dim, dtype=torch.float32)
+        with torch.no_grad():
+            torch.onnx.export(
+                LsdFlowWrapper(flow_lm.flow_net).eval(),
+                (dummy_c, dummy_s, dummy_t, dummy_x),
+                str(out_dir / "flow_lm_flow.onnx"),
+                opset_version=args.opset,
+                dynamo=False,
+                input_names=["c", "s", "t", "x"],
+                output_names=["velocity"],
+            )
     print(f"[OK] Exported flow_lm_flow.onnx ({(out_dir / 'flow_lm_flow.onnx').stat().st_size / 1048576:.2f} MB)")
 
     # 6. Export mimi_decoder.onnx (FP32, dynamic KV-cache, 1-frame streaming)
@@ -624,8 +664,9 @@ def main() -> int:
     print(f"[OK] Exported mimi_decoder.onnx ({(out_dir / 'mimi_decoder.onnx').stat().st_size / 1048576:.2f} MB)")
 
     # 7. Write Somnia config metadata
+    bundle_ver = 10 if "lite" in args.repo.lower() else BUNDLE_VERSION
     config = {
-        "bundle_version": BUNDLE_VERSION,
+        "bundle_version": bundle_ver,
         "model_repo": args.repo,
         "sample_rate": sample_rate,
         "frame_size": frame_size,
