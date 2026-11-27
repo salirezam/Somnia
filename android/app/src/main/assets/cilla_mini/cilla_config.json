@@ -1,13 +1,15 @@
 {
+  "bundle_version": 2,
   "model_repo": "mehdi-hf/cilla-mini",
   "sample_rate": 24000,
   "frame_size": 1920,
+  "encoder_samples": 122880,
   "latent_dim": 32,
   "flow_type": "drifting",
   "lsd_steps": 1,
   "temperature": 0.3,
   "eos_threshold": -2.0,
   "min_frames": 6,
-  "max_frames_per_chunk": 450,
+  "max_frames_per_chunk": 350,
   "quantized_int8": true
 }

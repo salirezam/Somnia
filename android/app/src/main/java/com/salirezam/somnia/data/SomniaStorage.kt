@@ -41,16 +41,33 @@ class SomniaStorage(private val context: Context) {
         return try {
             val assetFiles = context.assets.list("cilla_mini") ?: return false
             if (assetFiles.isEmpty()) return false
+            val assetConfigVersion = runCatching {
+                context.assets.open("cilla_mini/${LocalCillaMiniEngine.FILE_CONFIG}").use {
+                    JSONObject(it.readBytes().toString(Charsets.UTF_8)).optInt("bundle_version", 1)
+                }
+            }.getOrDefault(1)
+            val localConfigFile = File(cillaModelsDir, LocalCillaMiniEngine.FILE_CONFIG)
+            val localConfigVersion = if (localConfigFile.exists()) {
+                runCatching {
+                    JSONObject(localConfigFile.readText(Charsets.UTF_8)).optInt("bundle_version", 1)
+                }.getOrDefault(1)
+            } else {
+                0
+            }
+            val needsUpgrade = assetConfigVersion > localConfigVersion
             var copiedAny = false
             for (name in assetFiles) {
                 if (name !in LocalCillaMiniEngine.ALLOWED_IMPORT_FILES) continue
                 val dest = File(cillaModelsDir, name)
-                if (!dest.exists() || dest.length() <= 16) {
+                if (needsUpgrade || !dest.exists() || dest.length() <= 16) {
                     context.assets.open("cilla_mini/$name").use { input ->
                         dest.outputStream().use { out -> input.copyTo(out) }
                     }
                     copiedAny = true
                 }
+            }
+            if (needsUpgrade) {
+                cillaVoiceCacheDir.listFiles()?.forEach { runCatching { it.delete() } }
             }
             copiedAny
         } catch (_: Exception) {

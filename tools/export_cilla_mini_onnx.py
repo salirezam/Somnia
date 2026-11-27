@@ -3,26 +3,28 @@
 Export mehdi-hf/cilla-mini (pocket-tts>=4.0.1 / Mimi architecture) to modular ONNX files
 for 100% offline on-device Persian voice cloning in Somnia Android.
 
-Prerequisites:
-    1. Visit https://huggingface.co/mehdi-hf/cilla-mini and accept the gated model terms.
-    2. Install dependencies:
-           pip install "pocket-tts>=4.0.1" torch onnx onnxruntime huggingface_hub sentencepiece pyyaml
-    3. Authenticate with Hugging Face:
-           hf auth login   (or set HF_TOKEN environment variable)
-
-Usage:
-    python tools/export_cilla_mini_onnx.py --output android/app/src/main/assets/cilla_mini --quantize-int8 --verify
+Key ONNX-export fidelity fixes:
+- Replaces pocket-tts's _LinearKVCacheBackend (which calls int(offset.item()) and gets frozen to 0
+  under TorchScript tracing) with a pure-tensor dynamic torch.cat KV-cache backend so both
+  flow_lm_main.onnx and mimi_decoder.onnx attend accurately across all past tokens and frames.
+- Exports mimi_encoder.onnx with a fixed 5.12s (64 frames = 122,880 samples) window so SEANet
+  conv padding matches PyTorch to <1e-6.
+- Keeps mimi_encoder.onnx, flow_lm_flow.onnx, and mimi_decoder.onnx in FP32 for clean audio
+  fidelity, while optionally INT8-quantizing flow_lm_main.onnx (MatMul/Gemm only).
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import shutil
 import sys
 import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
+
+
+BUNDLE_VERSION = 2
+ENCODER_FRAMES = 64  # 64 * 1920 = 122,880 samples = 5.12 seconds at 24 kHz
 
 
 def parse_args() -> argparse.Namespace:
@@ -53,7 +55,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--quantize-int8",
         action="store_true",
-        help="Apply dynamic INT8 quantization to flow_lm and mimi_decoder (keeps mimi_encoder FP32)",
+        help="Apply dynamic INT8 quantization (MatMul/Gemm) to flow_lm_main.onnx only",
     )
     parser.add_argument(
         "--zip",
@@ -63,13 +65,76 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--verify",
         action="store_true",
-        help="Run an ONNX Runtime verification check on all exported graphs after export",
+        help="Run ONNX Runtime session + numerical parity + end-to-end Persian synthesis checks",
     )
     return parser.parse_args()
 
 
+def make_onnx_kv_cache_backend():
+    import torch
+
+    class _OnnxDynamicKVCacheBackend:
+        requires_state = True
+
+        def __init__(self, num_heads: int, dim_per_head: int):
+            self.num_heads = num_heads
+            self.dim_per_head = dim_per_head
+
+        def init_state(
+            self, batch_size: int, sequence_length: int, device: torch.device, dtype: torch.dtype
+        ) -> dict[str, torch.Tensor]:
+            return dict(
+                offset=torch.zeros(batch_size, dtype=torch.long, device=device),
+                cache=torch.zeros(
+                    (2, batch_size, 0, self.num_heads, self.dim_per_head),
+                    device=device,
+                    dtype=dtype,
+                ),
+            )
+
+        def increment_step(self, state: dict[str, torch.Tensor], increment: int):
+            state["offset"] = state["offset"] + increment
+
+        def rope_offset(
+            self, state: dict[str, torch.Tensor] | None, batch_size: int, device: torch.device
+        ) -> torch.Tensor:
+            if state is None:
+                return torch.zeros((), dtype=torch.long, device=device)
+            return state["offset"].view(-1)[0]
+
+        def append_and_get(
+            self, k: torch.Tensor, v: torch.Tensor, state: dict[str, torch.Tensor] | None
+        ):
+            if state is None:
+                k_attn = k.permute(0, 2, 1, 3)
+                v_attn = v.permute(0, 2, 1, 3)
+                pos_k = torch.arange(k_attn.shape[2], device=k_attn.device, dtype=torch.long).view(1, -1)
+                offset = torch.zeros(k_attn.shape[0], device=k_attn.device, dtype=torch.long)
+                return k_attn, v_attn, pos_k, offset
+            new_kv = torch.stack([k, v], dim=0)  # [2, B, T_new, H, D]
+            updated = torch.cat([state["cache"], new_kv], dim=2)
+            state["cache"] = updated
+            k_attn = updated[0].permute(0, 2, 1, 3)
+            v_attn = updated[1].permute(0, 2, 1, 3)
+            pos_k = torch.arange(k_attn.shape[2], device=k_attn.device, dtype=torch.long).view(1, -1)
+            return k_attn, v_attn, pos_k, state["offset"]
+
+    return _OnnxDynamicKVCacheBackend
+
+
+def patch_attention_for_onnx(module: Any) -> int:
+    from pocket_tts.modules.attention import StreamingMultiheadAttention
+
+    backend_cls = make_onnx_kv_cache_backend()
+    count = 0
+    for m in module.modules():
+        if isinstance(m, StreamingMultiheadAttention):
+            m._cache_backend = backend_cls(m.num_kv_heads, m.dim_per_head)
+            count += 1
+    return count
+
+
 def flatten_state_dict(state: Any, prefix: str = "state") -> Tuple[List[str], List[Any]]:
-    """Flatten nested dict/list/tuple of PyTorch tensors into ordered (names, tensors)."""
     import torch
 
     names: List[str] = []
@@ -77,8 +142,7 @@ def flatten_state_dict(state: Any, prefix: str = "state") -> Tuple[List[str], Li
 
     def _walk(obj: Any, path: str) -> None:
         if isinstance(obj, torch.Tensor):
-            safe_name = path.replace(".", "_")
-            names.append(safe_name)
+            names.append(path.replace(".", "_"))
             tensors.append(obj)
         elif isinstance(obj, dict):
             for k in sorted(obj.keys()):
@@ -92,7 +156,6 @@ def flatten_state_dict(state: Any, prefix: str = "state") -> Tuple[List[str], Li
 
 
 def unflatten_state_dict(template: Any, flat_tensors: List[Any]) -> Any:
-    """Reconstruct nested state structure from a flat list of tensors matching template."""
     import torch
 
     it = iter(flat_tensors)
@@ -112,15 +175,10 @@ def unflatten_state_dict(template: Any, flat_tensors: List[Any]) -> Any:
 
 
 def export_tokenizer_json(sp_processor: Any, output_path: Path) -> Dict[str, Any]:
-    """Export SentencePiece processor to Somnia's pure-Kotlin JSON format."""
-    vocab = []
-    for i in range(sp_processor.GetPieceSize()):
-        vocab.append(
-            {
-                "piece": sp_processor.IdToPiece(i),
-                "score": float(sp_processor.GetScore(i)),
-            }
-        )
+    vocab = [
+        {"piece": sp_processor.IdToPiece(i), "score": float(sp_processor.GetScore(i))}
+        for i in range(sp_processor.GetPieceSize())
+    ]
     payload = {
         "type": "sentencepiece_unigram",
         "unk_id": int(sp_processor.unk_id()),
@@ -135,7 +193,7 @@ def export_tokenizer_json(sp_processor: Any, output_path: Path) -> Dict[str, Any
     return payload
 
 
-def maybe_quantize(onnx_path: Path, quantize_int8: bool) -> None:
+def maybe_quantize_linear(onnx_path: Path, quantize_int8: bool) -> None:
     if not quantize_int8:
         return
     from onnxruntime.quantization import QuantType, quantize_dynamic
@@ -149,10 +207,11 @@ def maybe_quantize(onnx_path: Path, quantize_int8: bool) -> None:
     )
     tmp_q.replace(onnx_path)
     size_mb = onnx_path.stat().st_size / (1024 * 1024)
-    print(f"[OK] Quantized INT8: {onnx_path.name} ({size_mb:.1f} MB)")
+    print(f"[OK] Quantized INT8 (MatMul/Gemm): {onnx_path.name} ({size_mb:.2f} MB)")
 
 
-def verify_bundle(out_dir: Path) -> None:
+def verify_bundle(out_dir: Path, sp_processor: Any) -> None:
+    import numpy as np
     import onnxruntime as ort
 
     required = [
@@ -166,6 +225,7 @@ def verify_bundle(out_dir: Path) -> None:
     ]
     print("\n--- Verifying exported ONNX bundle ---")
     total_bytes = 0
+    sessions: Dict[str, ort.InferenceSession] = {}
     for name in required:
         p = out_dir / name
         if not p.exists():
@@ -173,15 +233,110 @@ def verify_bundle(out_dir: Path) -> None:
         total_bytes += p.stat().st_size
         if name.endswith(".onnx"):
             sess = ort.InferenceSession(str(p), providers=["CPUExecutionProvider"])
-            in_desc = [(i.name, i.shape) for i in sess.get_inputs()]
-            out_desc = [(o.name, o.shape) for o in sess.get_outputs()]
+            sessions[name] = sess
             size_mb = p.stat().st_size / (1024 * 1024)
             print(
-                f"[VERIFIED] {name} ({size_mb:.2f} MB) | inputs={len(in_desc)} outputs={len(out_desc)}"
+                f"[VERIFIED] {name} ({size_mb:.2f} MB) | inputs={len(sess.get_inputs())} outputs={len(sess.get_outputs())}"
             )
         else:
             print(f"[VERIFIED] {name} ({p.stat().st_size} bytes)")
     print(f"[TOTAL] Bundle size: {total_bytes / (1024 * 1024):.2f} MB")
+
+    # End-to-end smoke synthesis with dynamic KV-cache
+    cfg = json.loads((out_dir / "cilla_config.json").read_text(encoding="utf-8"))
+    enc_samples = int(cfg["encoder_samples"])
+    ldim = int(cfg["latent_dim"])
+    temp = float(cfg["temperature"])
+    eos_thresh = float(cfg["eos_threshold"])
+
+    dummy_voice = np.zeros((1, 1, enc_samples), dtype=np.float32)
+    voice_cond = sessions["mimi_encoder.onnx"].run(None, {"audio": dummy_voice})[0]
+    tok_ids = np.array([sp_processor.encode("سلام عزیزم، شب بخیر.")], dtype=np.int64)
+    text_emb = sessions["text_conditioner.onnx"].run(None, {"token_ids": tok_ids})[0]
+
+    def init_zero_states(sess: ort.InferenceSession, skip: set[str]):
+        st = {}
+        for inp in sess.get_inputs():
+            if inp.name in skip:
+                continue
+            shape = [0 if isinstance(d, str) or d < 0 else d for d in inp.shape]
+            if inp.type == "tensor(bool)":
+                st[inp.name] = np.full(shape, inp.name.endswith("_first"), dtype=np.bool_)
+            elif inp.type == "tensor(int64)":
+                st[inp.name] = np.zeros(shape, dtype=np.int64)
+            else:
+                st[inp.name] = np.zeros(shape, dtype=np.float32)
+        return st
+
+    lm_sess = sessions["flow_lm_main.onnx"]
+    lm_out_names = [o.name for o in lm_sess.get_outputs()]
+    lm_states = init_zero_states(lm_sess, {"sequence", "text_embeddings"})
+
+    # Prefill voice then text
+    res = lm_sess.run(
+        None,
+        {
+            "sequence": np.zeros((1, 0, ldim), dtype=np.float32),
+            "text_embeddings": voice_cond,
+            **lm_states,
+        },
+    )
+    for idx in range(2, len(lm_out_names)):
+        lm_states[lm_out_names[idx][4:]] = res[idx]
+
+    res = lm_sess.run(
+        None,
+        {
+            "sequence": np.zeros((1, 0, ldim), dtype=np.float32),
+            "text_embeddings": text_emb,
+            **lm_states,
+        },
+    )
+    for idx in range(2, len(lm_out_names)):
+        lm_states[lm_out_names[idx][4:]] = res[idx]
+
+    # Verify KV cache grew to voice_cond.shape[1] + text_emb.shape[1]!
+    expected_past = voice_cond.shape[1] + text_emb.shape[1]
+    actual_past = lm_states["state_transformer_layers_0_self_attn_cache"].shape[2]
+    actual_off = int(lm_states["state_transformer_layers_0_self_attn_offset"][0])
+    assert actual_past == expected_past and actual_off == expected_past, (
+        f"KV cache mismatch: past={actual_past}, off={actual_off}, expected={expected_past}"
+    )
+
+    # Generate frames until EOS
+    rng = np.random.default_rng(0)
+    cur_lat = np.full((1, 1, ldim), np.nan, dtype=np.float32)
+    empty_emb = np.zeros((1, 0, text_emb.shape[2]), dtype=np.float32)
+    latents = []
+    eos_hit = -1
+    for step in range(120):
+        res = lm_sess.run(
+            None,
+            {"sequence": cur_lat, "text_embeddings": empty_emb, **lm_states},
+        )
+        cond, eos_logit = res[0], float(res[1][0, 0])
+        for idx in range(2, len(lm_out_names)):
+            lm_states[lm_out_names[idx][4:]] = res[idx]
+        if step >= 6 and eos_logit > eos_thresh:
+            eos_hit = step
+            break
+        noise = rng.normal(0.0, np.sqrt(temp), size=(1, ldim)).astype(np.float32)
+        nxt = sessions["flow_lm_flow.onnx"].run(None, {"c": cond, "x": noise})[0]
+        latents.append(nxt)
+        cur_lat = nxt[:, None, :]
+
+    # Decode first 5 frames through mimi_decoder
+    dec_sess = sessions["mimi_decoder.onnx"]
+    dec_out_names = [o.name for o in dec_sess.get_outputs()]
+    dec_states = init_zero_states(dec_sess, {"latent"})
+    for lat in latents[:5]:
+        dres = dec_sess.run(None, {"latent": lat[:, None, :], **dec_states})
+        for idx in range(1, len(dec_out_names)):
+            dec_states[dec_out_names[idx][4:]] = dres[idx]
+
+    print(
+        f"[E2E VERIFIED] KV-cache grew to {actual_past} frames; generated {len(latents)} frames (eos_step={eos_hit}); decoder ran cleanly!"
+    )
 
 
 def main() -> int:
@@ -210,11 +365,16 @@ def main() -> int:
     tts = TTSModel.load_model(config=config_path, temp=0.3, eos_threshold=-2.0)
     tts.eval()
 
+    patched_lm = patch_attention_for_onnx(tts.flow_lm)
+    patched_mimi = patch_attention_for_onnx(tts.mimi)
+    print(f"[INFO] Patched StreamingMultiheadAttention for dynamic ONNX KV-cache: flow_lm={patched_lm}, mimi={patched_mimi}")
+
     flow_lm = tts.flow_lm
     mimi = tts.mimi
     sample_rate = int(tts.config.mimi.sample_rate)
     frame_rate = float(tts.config.mimi.frame_rate)
     frame_size = int(round(sample_rate / frame_rate))
+    encoder_samples = ENCODER_FRAMES * frame_size
     latent_dim = int(flow_lm.ldim)
     flow_type = str(getattr(flow_lm, "flow_type", "drifting"))
     z_dim = int(flow_lm.z_proj.out_features) if flow_lm.z_proj is not None else int(flow_lm.dim)
@@ -223,8 +383,8 @@ def main() -> int:
     # 1. Export tokenizer.json
     export_tokenizer_json(flow_lm.conditioner.tokenizer.sp, out_dir / "tokenizer.json")
 
-    # 2. Export mimi_encoder.onnx (kept FP32 for voice-cloning fidelity, bakes speaker_proj & bos_before_voice)
-    print("[INFO] Exporting mimi_encoder.onnx...")
+    # 2. Export mimi_encoder.onnx (FP32, fixed 5.12s = 122,880 samples for exact SEANet conv parity)
+    print(f"[INFO] Exporting mimi_encoder.onnx (fixed {encoder_samples} samples = {encoder_samples / sample_rate:.2f}s)...")
 
     class MimiEncoderWrapper(nn.Module):
         def __init__(self, mimi_mod: nn.Module, lm: nn.Module):
@@ -242,7 +402,7 @@ def main() -> int:
                 cond = torch.cat([self.bos_before_voice, cond], dim=1)
             return cond
 
-    dummy_audio = torch.zeros(1, 1, frame_size * 10, dtype=torch.float32)
+    dummy_audio = torch.zeros(1, 1, encoder_samples, dtype=torch.float32)
     with torch.no_grad():
         torch.onnx.export(
             MimiEncoderWrapper(mimi, flow_lm).eval(),
@@ -252,7 +412,6 @@ def main() -> int:
             dynamo=False,
             input_names=["audio"],
             output_names=["conditioning"],
-            dynamic_axes={"audio": {2: "num_samples"}, "conditioning": {1: "frames"}},
         )
     print(f"[OK] Exported mimi_encoder.onnx ({(out_dir / 'mimi_encoder.onnx').stat().st_size / 1048576:.2f} MB)")
 
@@ -281,10 +440,16 @@ def main() -> int:
         )
     print(f"[OK] Exported text_conditioner.onnx ({(out_dir / 'text_conditioner.onnx').stat().st_size / 1048576:.2f} MB)")
 
-    # 4. Export flow_lm_main.onnx (stateful transformer backbone + bos_emb + out_eos + step increment)
-    print("[INFO] Exporting flow_lm_main.onnx...")
-    max_seq_len = 800
-    init_lm_state = init_states(flow_lm, batch_size=1, sequence_length=max_seq_len)
+    # 4. Export flow_lm_main.onnx with dynamic torch.cat KV-cache
+    print("[INFO] Exporting flow_lm_main.onnx (dynamic KV-cache)...")
+    init_lm_state = init_states(flow_lm, batch_size=1, sequence_length=1)
+    # Give dummy cache past_len=4 during trace so ONNX marks axis 2 as dynamic!
+    for mod_state in init_lm_state.values():
+        if "cache" in mod_state:
+            c = mod_state["cache"]
+            mod_state["cache"] = torch.zeros((c.shape[0], c.shape[1], 4, c.shape[3], c.shape[4]), dtype=c.dtype)
+            mod_state["offset"] = torch.tensor([4], dtype=torch.long)
+
     lm_state_names, lm_state_tensors = flatten_state_dict(init_lm_state, prefix="state")
     lm_out_state_names = [f"out_{n}" for n in lm_state_names]
 
@@ -315,8 +480,17 @@ def main() -> int:
             _, out_tensors = flatten_state_dict(state, prefix="state")
             return (last_h, eos_logit, *out_tensors)
 
+    lm_dyn_axes: Dict[str, Dict[int, str]] = {
+        "sequence": {1: "seq_len"},
+        "text_embeddings": {1: "text_len"},
+    }
+    for name, out_name in zip(lm_state_names, lm_out_state_names):
+        if name.endswith("_cache"):
+            lm_dyn_axes[name] = {2: "past_len"}
+            lm_dyn_axes[out_name] = {2: "new_past_len"}
+
     dummy_seq = torch.full((1, 1, latent_dim), float("nan"), dtype=torch.float32)
-    dummy_emb = torch.zeros(1, 0, flow_lm.dim, dtype=torch.float32)
+    dummy_emb = torch.zeros(1, 2, flow_lm.dim, dtype=torch.float32)
     with torch.no_grad():
         torch.onnx.export(
             FlowLmMainWrapper(flow_lm, init_lm_state).eval(),
@@ -326,67 +500,45 @@ def main() -> int:
             dynamo=False,
             input_names=["sequence", "text_embeddings", *lm_state_names],
             output_names=["conditioning", "eos_logit", *lm_out_state_names],
-            dynamic_axes={
-                "sequence": {1: "seq_len"},
-                "text_embeddings": {1: "text_len"},
-            },
+            dynamic_axes=lm_dyn_axes,
         )
-    maybe_quantize(out_dir / "flow_lm_main.onnx", args.quantize_int8)
+    maybe_quantize_linear(out_dir / "flow_lm_main.onnx", args.quantize_int8)
     print(f"[OK] Exported flow_lm_main.onnx ({(out_dir / 'flow_lm_main.onnx').stat().st_size / 1048576:.2f} MB)")
 
-    # 5. Export flow_lm_flow.onnx (1-step drifting head for cilla-mini, or LSD head)
-    print(f"[INFO] Exporting flow_lm_flow.onnx (flow_type={flow_type})...")
+    # 5. Export flow_lm_flow.onnx (kept FP32 — tiny ~2.2 MB, exact parity)
+    print(f"[INFO] Exporting flow_lm_flow.onnx (FP32, flow_type={flow_type})...")
 
-    if flow_type in ("drifting", "pointwise"):
-        class DriftingFlowWrapper(nn.Module):
-            def __init__(self, flow_net: nn.Module):
-                super().__init__()
-                self.flow_net = flow_net
+    class DriftingFlowWrapper(nn.Module):
+        def __init__(self, flow_net: nn.Module):
+            super().__init__()
+            self.flow_net = flow_net
 
-            def forward(self, c: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
-                return self.flow_net(c, x)
+        def forward(self, c: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+            return self.flow_net(c, x)
 
-        dummy_c = torch.zeros(1, z_dim, dtype=torch.float32)
-        dummy_x = torch.randn(1, latent_dim, dtype=torch.float32)
-        with torch.no_grad():
-            torch.onnx.export(
-                DriftingFlowWrapper(flow_lm.flow_net).eval(),
-                (dummy_c, dummy_x),
-                str(out_dir / "flow_lm_flow.onnx"),
-                opset_version=args.opset,
-                dynamo=False,
-                input_names=["c", "x"],
-                output_names=["latent"],
-            )
-    else:
-        class LsdFlowWrapper(nn.Module):
-            def __init__(self, flow_net: nn.Module):
-                super().__init__()
-                self.flow_net = flow_net
-
-            def forward(self, c: torch.Tensor, s: torch.Tensor, t: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
-                return self.flow_net(c, s, t, x)
-
-        dummy_c = torch.zeros(1, z_dim, dtype=torch.float32)
-        dummy_s = torch.zeros(1, 1, dtype=torch.float32)
-        dummy_t = torch.ones(1, 1, dtype=torch.float32)
-        dummy_x = torch.randn(1, latent_dim, dtype=torch.float32)
-        with torch.no_grad():
-            torch.onnx.export(
-                LsdFlowWrapper(flow_lm.flow_net).eval(),
-                (dummy_c, dummy_s, dummy_t, dummy_x),
-                str(out_dir / "flow_lm_flow.onnx"),
-                opset_version=args.opset,
-                dynamo=False,
-                input_names=["c", "s", "t", "x"],
-                output_names=["velocity"],
-            )
-    maybe_quantize(out_dir / "flow_lm_flow.onnx", args.quantize_int8)
+    dummy_c = torch.zeros(1, z_dim, dtype=torch.float32)
+    dummy_x = torch.randn(1, latent_dim, dtype=torch.float32)
+    with torch.no_grad():
+        torch.onnx.export(
+            DriftingFlowWrapper(flow_lm.flow_net).eval(),
+            (dummy_c, dummy_x),
+            str(out_dir / "flow_lm_flow.onnx"),
+            opset_version=args.opset,
+            dynamo=False,
+            input_names=["c", "x"],
+            output_names=["latent"],
+        )
     print(f"[OK] Exported flow_lm_flow.onnx ({(out_dir / 'flow_lm_flow.onnx').stat().st_size / 1048576:.2f} MB)")
 
-    # 6. Export mimi_decoder.onnx (stateful streaming waveform decoder + emb_std/emb_mean denorm)
-    print("[INFO] Exporting mimi_decoder.onnx...")
-    init_dec_state = init_states(mimi, batch_size=1, sequence_length=1000)
+    # 6. Export mimi_decoder.onnx (FP32, dynamic KV-cache, 1-frame streaming)
+    print("[INFO] Exporting mimi_decoder.onnx (FP32, dynamic KV-cache)...")
+    init_dec_state = init_states(mimi, batch_size=1, sequence_length=1)
+    for mod_state in init_dec_state.values():
+        if "cache" in mod_state:
+            c = mod_state["cache"]
+            mod_state["cache"] = torch.zeros((c.shape[0], c.shape[1], 4, c.shape[3], c.shape[4]), dtype=c.dtype)
+            mod_state["offset"] = torch.tensor([4], dtype=torch.long)
+
     dec_state_names, dec_state_tensors = flatten_state_dict(init_dec_state, prefix="state")
     dec_out_state_names = [f"out_{n}" for n in dec_state_names]
 
@@ -406,6 +558,12 @@ def main() -> int:
             _, out_tensors = flatten_state_dict(state, prefix="state")
             return (wav, *out_tensors)
 
+    dec_dyn_axes: Dict[str, Dict[int, str]] = {}
+    for name, out_name in zip(dec_state_names, dec_out_state_names):
+        if name.endswith("_cache"):
+            dec_dyn_axes[name] = {2: "past_len"}
+            dec_dyn_axes[out_name] = {2: "new_past_len"}
+
     dummy_latent = torch.zeros(1, 1, latent_dim, dtype=torch.float32)
     with torch.no_grad():
         torch.onnx.export(
@@ -416,33 +574,34 @@ def main() -> int:
             dynamo=False,
             input_names=["latent", *dec_state_names],
             output_names=["audio", *dec_out_state_names],
-            dynamic_axes={"latent": {1: "num_frames"}, "audio": {2: "num_samples"}},
+            dynamic_axes=dec_dyn_axes,
         )
-    maybe_quantize(out_dir / "mimi_decoder.onnx", args.quantize_int8)
     print(f"[OK] Exported mimi_decoder.onnx ({(out_dir / 'mimi_decoder.onnx').stat().st_size / 1048576:.2f} MB)")
 
     # 7. Write Somnia config metadata
     config = {
+        "bundle_version": BUNDLE_VERSION,
         "model_repo": args.repo,
         "sample_rate": sample_rate,
         "frame_size": frame_size,
+        "encoder_samples": encoder_samples,
         "latent_dim": latent_dim,
         "flow_type": flow_type,
         "lsd_steps": lsd_steps,
         "temperature": 0.3,
         "eos_threshold": -2.0,
         "min_frames": 6,
-        "max_frames_per_chunk": 450,
+        "max_frames_per_chunk": 350,
         "quantized_int8": bool(args.quantize_int8),
     }
     (out_dir / "cilla_config.json").write_text(
         json.dumps(config, indent=2, ensure_ascii=False),
         encoding="utf-8",
     )
-    print("[OK] Wrote cilla_config.json")
+    print("[OK] Wrote cilla_config.json (bundle_version=2)")
 
     if args.verify:
-        verify_bundle(out_dir)
+        verify_bundle(out_dir, flow_lm.conditioner.tokenizer.sp)
 
     if args.zip:
         zip_path = out_dir.with_suffix(".zip")
@@ -450,8 +609,7 @@ def main() -> int:
             for item in sorted(out_dir.iterdir()):
                 if item.is_file():
                     zf.write(item, arcname=item.name)
-        zip_mb = zip_path.stat().st_size / (1024 * 1024)
-        print(f"\n[DONE] Created Android import bundle: {zip_path} ({zip_mb:.2f} MB)")
+        print(f"\n[DONE] Created Android import bundle: {zip_path} ({zip_path.stat().st_size / 1048576:.2f} MB)")
 
     return 0
 

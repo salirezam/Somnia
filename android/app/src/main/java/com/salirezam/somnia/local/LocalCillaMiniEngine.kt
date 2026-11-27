@@ -42,16 +42,18 @@ data class CillaModelStatus(
 }
 
 data class CillaMiniConfig(
+    val bundleVersion: Int = 2,
     val modelRepo: String = "mehdi-hf/cilla-mini",
     val sampleRate: Int = 24000,
     val frameSize: Int = 1920,
+    val encoderSamples: Int = 122880,
     val latentDim: Int = 32,
     val flowType: String = "drifting",
     val lsdSteps: Int = 1,
     val temperature: Float = 0.3f,
     val eosThreshold: Float = -2.0f,
     val minFrames: Int = 6,
-    val maxFramesPerChunk: Int = 450
+    val maxFramesPerChunk: Int = 350
 ) {
     companion object {
         fun fromFileOrDefault(file: File): CillaMiniConfig {
@@ -59,16 +61,18 @@ data class CillaMiniConfig(
             return runCatching {
                 val root = JSONObject(file.readText(Charsets.UTF_8))
                 CillaMiniConfig(
+                    bundleVersion = root.optInt("bundle_version", 1),
                     modelRepo = root.optString("model_repo", "mehdi-hf/cilla-mini"),
                     sampleRate = root.optInt("sample_rate", 24000),
                     frameSize = root.optInt("frame_size", 1920),
+                    encoderSamples = root.optInt("encoder_samples", 122880).coerceAtLeast(1920),
                     latentDim = root.optInt("latent_dim", 32),
                     flowType = root.optString("flow_type", "drifting"),
                     lsdSteps = root.optInt("lsd_steps", 1).coerceIn(1, 16),
                     temperature = root.optDouble("temperature", 0.3).toFloat().coerceIn(0.05f, 2.0f),
                     eosThreshold = root.optDouble("eos_threshold", -2.0).toFloat(),
                     minFrames = root.optInt("min_frames", 6).coerceAtLeast(1),
-                    maxFramesPerChunk = root.optInt("max_frames_per_chunk", 450).coerceIn(50, 2000)
+                    maxFramesPerChunk = root.optInt("max_frames_per_chunk", 350).coerceIn(50, 2000)
                 )
             }.getOrDefault(CillaMiniConfig())
         }
@@ -266,22 +270,23 @@ class LocalCillaMiniEngine(
             }
         }
 
-        // Encode raw 24kHz mono WAV with mimi_encoder.onnx
+        // Encode raw 24kHz mono WAV with mimi_encoder.onnx at exact exported window (encoderSamples = 5.12s)
         val encSess = mimiEncoderSession ?: return null
-        val samples = readWavAsMono24kFloat(voiceFile, targetRate = config.sampleRate, maxSeconds = 15)
+        val maxSec = ((config.encoderSamples / config.sampleRate) + 1).coerceAtLeast(6)
+        val samples = readWavAsMono24kFloat(voiceFile, targetRate = config.sampleRate, maxSeconds = maxSec)
             ?: return null
         if (samples.isEmpty()) return null
 
-        // Pad to multiple of frameSize (1920)
-        val paddedLen = ((samples.size + config.frameSize - 1) / config.frameSize) * config.frameSize
-        val padded = FloatArray(paddedLen)
-        System.arraycopy(samples, 0, padded, 0, samples.size)
+        val targetLen = config.encoderSamples
+        val padded = FloatArray(targetLen)
+        val copyLen = minOf(samples.size, targetLen)
+        System.arraycopy(samples, 0, padded, 0, copyLen)
 
         val inputName = encSess.inputNames.first()
         val audioTensor = OnnxTensor.createTensor(
             env,
             FloatBuffer.wrap(padded),
-            longArrayOf(1L, 1L, paddedLen.toLong())
+            longArrayOf(1L, 1L, targetLen.toLong())
         )
         return try {
             encSess.run(mapOf(inputName to audioTensor)).use { result ->
@@ -406,25 +411,22 @@ class LocalCillaMiniEngine(
 
         if (generatedLatents.isEmpty() || cancellationToken?.isCancelled == true) return null
 
-        // 3. Decode latents into 24kHz PCM via mimi_decoder.onnx
+        // 3. Decode latents 1 frame at a time into 24kHz PCM via mimi_decoder.onnx
         var decStates = initZeroStates(env, mimiDecSess, skipNames = setOf("latent"))
-        val pcmStream = ByteArrayOutputStream(generatedLatents.size * config.frameSize * 2)
+        val decodedFloats = ArrayList<FloatArray>(generatedLatents.size)
+        val muteSamples = (config.sampleRate * 0.07f).toInt()
+        val fadeSamples = (config.sampleRate * 0.02f).toInt()
+        var totalDecodedSamples = 0
+        var peakAbs = 0f
         try {
-            val batchFrames = 8
-            var offset = 0
-            while (offset < generatedLatents.size) {
+            for (frameLatent in generatedLatents) {
                 if (cancellationToken?.isCancelled == true) return null
-                val count = minOf(batchFrames, generatedLatents.size - offset)
-                val flatLatents = FloatArray(count * ldim)
-                for (i in 0 until count) {
-                    System.arraycopy(generatedLatents[offset + i], 0, flatLatents, i * ldim, ldim)
-                }
 
                 val inputs = HashMap<String, OnnxTensor>(decStates.size + 1)
                 val latentTensor = OnnxTensor.createTensor(
                     env,
-                    FloatBuffer.wrap(flatLatents),
-                    longArrayOf(1L, count.toLong(), ldim.toLong())
+                    FloatBuffer.wrap(frameLatent),
+                    longArrayOf(1L, 1L, ldim.toLong())
                 )
                 inputs["latent"] = latentTensor
                 inputs.putAll(decStates)
@@ -436,7 +438,20 @@ class LocalCillaMiniEngine(
                         val fb = audioOut.floatBuffer
                         val samples = FloatArray(fb.remaining())
                         fb.get(samples)
-                        writeFloatSamplesAsPcm16(samples, pcmStream)
+                        // clean_start matching speak_fa.py: mute initial 70ms click + 20ms smooth fade-in
+                        for (sIdx in samples.indices) {
+                            val globalIdx = totalDecodedSamples + sIdx
+                            if (globalIdx < muteSamples) {
+                                samples[sIdx] = 0f
+                            } else if (globalIdx < muteSamples + fadeSamples) {
+                                val gain = (globalIdx - muteSamples).toFloat() / fadeSamples.toFloat()
+                                samples[sIdx] *= gain
+                            }
+                            val absV = kotlin.math.abs(samples[sIdx])
+                            if (absV > peakAbs) peakAbs = absV
+                        }
+                        totalDecodedSamples += samples.size
+                        decodedFloats.add(samples)
 
                         val outNames = mimiDecSess.outputNames.toList()
                         for (idx in 1 until outNames.size) {
@@ -450,10 +465,22 @@ class LocalCillaMiniEngine(
                     decStates.values.forEach { runCatching { it.close() } }
                 }
                 decStates = nextDecStates
-                offset += count
             }
         } finally {
             decStates.values.forEach { runCatching { it.close() } }
+        }
+
+        val gainScale = if (peakAbs > 0.01f && peakAbs < 0.72f) {
+            (0.75f / peakAbs).coerceAtMost(6.0f)
+        } else {
+            1.0f
+        }
+        val pcmStream = ByteArrayOutputStream(totalDecodedSamples * 2)
+        for (samples in decodedFloats) {
+            if (gainScale != 1.0f) {
+                for (i in samples.indices) samples[i] *= gainScale
+            }
+            writeFloatSamplesAsPcm16(samples, pcmStream)
         }
 
         return pcmStream.toByteArray()
