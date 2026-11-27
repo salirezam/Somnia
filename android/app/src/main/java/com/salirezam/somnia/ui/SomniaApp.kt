@@ -4767,33 +4767,29 @@ private fun FullScreenStorybookDialog(
 
                     Spacer(modifier = Modifier.height(4.dp))
 
-                    // Playback controls: -5s, Play/Pause, +5s
+                    // Playback controls matching the Story Player page: -5s, Play/Pause, +5s
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 6.dp)
+                            .padding(bottom = 10.dp)
                     ) {
                         IconButton(
                             onClick = { onSeekBy(-5) },
-                            modifier = Modifier
-                                .size(50.dp)
-                                .clip(CircleShape)
-                                .background(colors.surface)
-                                .border(1.dp, colors.divider, CircleShape)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Replay5,
                                 contentDescription = if (isFa) "۵ ثانیه قبل" else "Back 5 seconds",
-                                tint = colors.textPrimary,
-                                modifier = Modifier.size(26.dp)
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(28.dp)
                             )
                         }
 
                         Box(
                             modifier = Modifier
-                                .size(64.dp)
+                                .size(72.dp)
                                 .clip(CircleShape)
                                 .background(colors.accent)
                                 .clickable(onClick = onPlayPause),
@@ -4809,17 +4805,13 @@ private fun FullScreenStorybookDialog(
 
                         IconButton(
                             onClick = { onSeekBy(5) },
-                            modifier = Modifier
-                                .size(50.dp)
-                                .clip(CircleShape)
-                                .background(colors.surface)
-                                .border(1.dp, colors.divider, CircleShape)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Forward5,
                                 contentDescription = if (isFa) "۵ ثانیه بعد" else "Forward 5 seconds",
-                                tint = colors.textPrimary,
-                                modifier = Modifier.size(26.dp)
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(28.dp)
                             )
                         }
                     }
