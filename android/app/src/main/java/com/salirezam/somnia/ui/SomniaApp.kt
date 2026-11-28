@@ -61,6 +61,7 @@ import androidx.compose.material.icons.outlined.FormatClear
 import androidx.compose.material.icons.outlined.Forward5
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MicNone
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Palette
@@ -127,7 +128,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.salirezam.somnia.BuildConfig
 import com.salirezam.somnia.audio.VoiceRecorderController
+import com.salirezam.somnia.update.AppUpdateInfo
+import com.salirezam.somnia.update.AppUpdateManager
+import kotlinx.coroutines.launch
+import java.io.File
 import com.salirezam.somnia.data.SomniaStorage
 import com.salirezam.somnia.model.CoverEngine
 import com.salirezam.somnia.model.Playlist
@@ -172,6 +178,50 @@ fun SomniaApp(
             contract = ActivityResultContracts.StartActivityForResult()
         ) { result ->
             viewModel.handleGoogleSignInResult(result.data)
+        }
+
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        var isAboutSheetOpen by remember { mutableStateOf(false) }
+        var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+        var isUpdateBannerDismissed by remember { mutableStateOf(false) }
+        var isCheckingUpdate by remember { mutableStateOf(false) }
+        var isDownloadingUpdate by remember { mutableStateOf(false) }
+        var updateDownloadProgress by remember { mutableStateOf(0f) }
+        var downloadedUpdateApk by remember { mutableStateOf<File?>(null) }
+        var updateStatusMessage by remember { mutableStateOf<String?>(null) }
+
+        fun runUpdateCheck(silent: Boolean) {
+            if (isCheckingUpdate) return
+            isCheckingUpdate = true
+            if (!silent) updateStatusMessage = null
+            scope.launch {
+                val res = AppUpdateManager.checkForUpdate(BuildConfig.VERSION_NAME)
+                isCheckingUpdate = false
+                res.onSuccess { info ->
+                    availableUpdate = info
+                    if (info == null && !silent) {
+                        val isFaUi = state.uiLanguage == StoryLanguage.FA
+                        updateStatusMessage = if (isFaUi) {
+                            "شما آخرین نسخه (v${BuildConfig.VERSION_NAME}) را دارید."
+                        } else {
+                            "You're already on the latest version (v${BuildConfig.VERSION_NAME})."
+                        }
+                    }
+                }.onFailure { err ->
+                    if (!silent) {
+                        val isFaUi = state.uiLanguage == StoryLanguage.FA
+                        updateStatusMessage = if (isFaUi) {
+                            "خطا در بررسی نسخه جدید: ${err.localizedMessage ?: "اتصال ناموفق"}"
+                        } else {
+                            "Could not check for updates: ${err.localizedMessage ?: "Network error"}"
+                        }
+                    }
+                }
+            }
+        }
+
+        LaunchedEffect(Unit) {
+            runUpdateCheck(silent = true)
         }
 
         val importBundleLauncher = rememberLauncherForActivityResult(
@@ -237,10 +287,47 @@ fun SomniaApp(
                     themeMode = state.themeMode,
                     isSignedIn = state.signedInAccount != null,
                     hasPendingCloudSync = state.hasPendingCloudSync,
+                    hasAppUpdate = availableUpdate != null,
                     onOpenAccountSheet = { viewModel.openAccountSheet(true) },
+                    onOpenAboutSheet = { isAboutSheetOpen = true },
                     onToggleLanguage = viewModel::toggleLanguage,
                     onCycleTheme = viewModel::cycleThemeMode
                 )
+
+                val pendingUpdate = availableUpdate
+                if (pendingUpdate != null && !isUpdateBannerDismissed) {
+                    val isFaUi = state.uiLanguage == StoryLanguage.FA
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 10.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(1.dp, colors.accent.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                            .background(colors.accent.copy(alpha = 0.12f))
+                            .clickable { isAboutSheetOpen = true }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isFaUi) {
+                                "✨ نسخه جدید v${pendingUpdate.versionName} آماده دانلود است"
+                            } else {
+                                "✨ Update v${pendingUpdate.versionName} available — Tap to download"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.accent,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { isUpdateBannerDismissed = true }) {
+                            Text(
+                                text = "✕",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                }
 
                 if (state.generatingStoryIds.isNotEmpty()) {
                     val hostView = LocalView.current
@@ -599,6 +686,73 @@ fun SomniaApp(
             }
         }
 
+        if (isAboutSheetOpen) {
+            ModalBottomSheet(
+                onDismissRequest = { isAboutSheetOpen = false },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = colors.surface,
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+            ) {
+                AboutAndUpdateSheet(
+                    uiLanguage = state.uiLanguage,
+                    availableUpdate = availableUpdate,
+                    isCheckingUpdate = isCheckingUpdate,
+                    isDownloadingUpdate = isDownloadingUpdate,
+                    downloadProgress = updateDownloadProgress,
+                    downloadedApkFile = downloadedUpdateApk,
+                    updateStatusMessage = updateStatusMessage,
+                    onCheckForUpdate = { runUpdateCheck(silent = false) },
+                    onDownloadAndInstall = { info ->
+                        if (isDownloadingUpdate) return@AboutAndUpdateSheet
+                        isDownloadingUpdate = true
+                        updateDownloadProgress = 0f
+                        updateStatusMessage = null
+                        scope.launch {
+                            val res = AppUpdateManager.downloadUpdateApk(context, info) { dl, total ->
+                                if (total > 0L) {
+                                    updateDownloadProgress = (dl.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                }
+                            }
+                            isDownloadingUpdate = false
+                            res.onSuccess { apkFile ->
+                                downloadedUpdateApk = apkFile
+                                val launched = AppUpdateManager.launchApkInstaller(context, apkFile)
+                                val isFaUi = state.uiLanguage == StoryLanguage.FA
+                                updateStatusMessage = if (launched) {
+                                    if (isFaUi) "نصب‌کننده اندروید باز شد." else "Android installer opened."
+                                } else {
+                                    if (isFaUi) {
+                                        "لطفاً اجازه «نصب از منابع ناشناس» را برای سومنیا فعال کنید و سپس دوباره روی «نصب نسخه جدید» بزنید."
+                                    } else {
+                                        "Please allow 'Install unknown apps' for Somnia, then tap 'Install Update' again."
+                                    }
+                                }
+                            }.onFailure { err ->
+                                val isFaUi = state.uiLanguage == StoryLanguage.FA
+                                updateStatusMessage = if (isFaUi) {
+                                    "خطا در دانلود نسخه جدید: ${err.localizedMessage ?: "نامشخص"}"
+                                } else {
+                                    "Download failed: ${err.localizedMessage ?: "Unknown error"}"
+                                }
+                            }
+                        }
+                    },
+                    onInstallDownloadedApk = { apkFile ->
+                        val launched = AppUpdateManager.launchApkInstaller(context, apkFile)
+                        if (!launched) {
+                            val isFaUi = state.uiLanguage == StoryLanguage.FA
+                            updateStatusMessage = if (isFaUi) {
+                                "لطفاً اجازه نصب برنامه را فعال کرده و دوباره بزنید."
+                            } else {
+                                "Please allow app installs in settings, then tap Install Update again."
+                            }
+                        }
+                    },
+                    onClose = { isAboutSheetOpen = false }
+                )
+            }
+        }
+
         if (state.isAccountSheetOpen) {
             ModalBottomSheet(
                 onDismissRequest = { viewModel.openAccountSheet(false) },
@@ -715,7 +869,9 @@ private fun SomniaHeader(
     themeMode: ThemeMode,
     isSignedIn: Boolean = false,
     hasPendingCloudSync: Boolean = false,
+    hasAppUpdate: Boolean = false,
     onOpenAccountSheet: () -> Unit = {},
+    onOpenAboutSheet: () -> Unit = {},
     onToggleLanguage: () -> Unit,
     onCycleTheme: () -> Unit
 ) {
@@ -776,6 +932,35 @@ private fun SomniaHeader(
                         tint = if (isSignedIn) colors.accent else colors.textSecondary,
                         modifier = Modifier.size(18.dp)
                     )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .border(
+                            1.dp,
+                            if (hasAppUpdate) colors.accent else colors.divider,
+                            CircleShape
+                        )
+                        .clickable(onClick = onOpenAboutSheet),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = if (isFa) "درباره و به‌روزرسانی" else "About & Updates",
+                        tint = if (hasAppUpdate) colors.accent else colors.textSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    if (hasAppUpdate) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(5.dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(colors.accent)
+                        )
+                    }
                 }
                 QuietPillButton(text = themeLabel, onClick = onCycleTheme)
                 QuietPillButton(text = langLabel, onClick = onToggleLanguage)
