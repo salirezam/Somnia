@@ -1609,56 +1609,6 @@ private fun NowPlayingSheet(
                             confirmTarget = RegenerateConfirmTarget.COVERS
                         }
                     )
-                    if (story.language == StoryLanguage.FA) {
-                        DropdownMenuItem(
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Outlined.TextFields,
-                                    contentDescription = null,
-                                    tint = colors.accent,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            },
-                            text = {
-                                Text(
-                                    text = if (isFa) "اعراب‌گذاری کامل فارسی (Persian-G2P-Tiny)" else "Full Persian Diacritics (Persian-G2P-Tiny)",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.textPrimary
-                                )
-                            },
-                            enabled = !isGenerating,
-                            onClick = {
-                                isOptionsMenuOpen = false
-                                apiKeyDraft = geminiApiKey
-                                chosenVoiceEngine = selectedVoiceEngine
-                                confirmTarget = RegenerateConfirmTarget.VOCALIZE
-                            }
-                        )
-                        if (com.salirezam.somnia.network.PersianVocalizer.hasDiacritics(story.text)) {
-                            DropdownMenuItem(
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.FormatClear,
-                                        contentDescription = null,
-                                        tint = colors.textSecondary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                },
-                                text = {
-                                    Text(
-                                        text = if (isFa) "حذف اعراب متن" else "Remove Diacritics",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.textPrimary
-                                    )
-                                },
-                                enabled = !isGenerating,
-                                onClick = {
-                                    isOptionsMenuOpen = false
-                                    onStripStoryDiacritics()
-                                }
-                            )
-                        }
-                    }
                     if (canDeleteStory) {
                         HorizontalDivider(color = colors.divider, thickness = 0.5.dp)
                         DropdownMenuItem(
