@@ -200,22 +200,45 @@ class SomniaViewModelTest {
     }
 
     @Test
-    fun persianVocalizerAddsDiacriticsAndEzafeToStoryText() {
-        val raw = "خرگوش کوچولو در جنگل سبز زندگی می‌کرد و به ستاره نقره‌ای نگاه می‌کرد."
+    fun persianVocalizerAddsSmartDiacriticsAndEzafeWithoutCorruptingUnknownWords() {
+        val raw = "خرگوش کوچولو در جنگل سبز زندگی می‌کرد و زیر درخت بلوط به عطر گل و کتاب نگاه می‌کرد."
         assertFalse(PersianVocalizer.hasDiacritics(raw))
 
         val vocalized = PersianVocalizer.vocalizeWithGooglePhoneticsAndLexicon(raw)
         assertTrue(PersianVocalizer.hasDiacritics(vocalized))
-        // Verify Ezafe kasra on خرگوشِ کوچولو and جنگلِ سبز
+        // Verify Ezafe kasra on خرگوشِ کوچولو and جنگلِ سبز and زیرِ درختِ
         assertTrue(vocalized.contains("خَرگوشِ"))
-        assertTrue(vocalized.contains("جَنگَلِ"))
-        assertTrue(vocalized.contains("مِی‌کَرد"))
+        assertTrue(vocalized.contains("جَنگلِ"))
+        assertTrue(vocalized.contains("زیرِ"))
+        // می‌ must NEVER get kasra (no مِی)
+        assertTrue(vocalized.contains("می‌کرد"))
+        assertFalse(vocalized.contains("مِی"))
+        // عطر must be عَطر, not عِطر
+        assertTrue(vocalized.contains("عَطر"))
+        // Unknown word کتاب must stay clean (not corrupted to کَتاب)
+        assertTrue(vocalized.contains("کتاب"))
+        assertFalse(vocalized.contains("کَتاب"))
+        // Never stack kasra on هٔ
+        assertFalse(vocalized.contains("ه\u0654\u0650"))
+        // Base skeleton must match 100%
+        assertTrue(PersianVocalizer.matchesBaseSkeleton(raw, vocalized))
 
-        // Built-in Persian stories and sample recording scripts are pre-vocalized with diacritics
+        // Sanitizer cleans legacy broken diacritics
+        val broken = "او مِی‌رفت کنارِ کُلبِه\u0654\u0650 چوبیْ."
+        val cleaned = PersianVocalizer.sanitizePersianDiacritics(broken)
+        assertFalse(cleaned.contains("مِی"))
+        assertFalse(cleaned.contains("ه\u0654\u0650"))
+        assertFalse(cleaned.contains("\u0652"))
+
+        // Strip diacritics removes all marks cleanly
         val vm = SomniaViewModel()
         val faStories = vm.state.value.stories.filter { it.language == StoryLanguage.FA }
         assertTrue(faStories.isNotEmpty())
         assertTrue(faStories.all { PersianVocalizer.hasDiacritics(it.text) })
+        val firstFaId = faStories.first().id
+        vm.stripStoryDiacritics(firstFaId)
+        val strippedStory = vm.state.value.stories.first { it.id == firstFaId }
+        assertFalse(PersianVocalizer.hasDiacritics(strippedStory.text))
         assertTrue(PersianVocalizer.hasDiacritics(com.salirezam.somnia.model.CALM_SCRIPT_FA))
         VoiceMood.entries.forEach { mood ->
             assertTrue("Mood ${mood.key} scriptFa must have diacritics", PersianVocalizer.hasDiacritics(mood.scriptFa))

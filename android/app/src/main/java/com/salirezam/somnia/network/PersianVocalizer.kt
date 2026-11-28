@@ -9,21 +9,26 @@ import java.net.URL
 import java.net.URLEncoder
 
 /**
- * Adds Persian diacritic marks (اعراب‌گذاری / حرکت‌گذاری فارسی: فتحه َ، کسره ِ، ضمه ُ، تشدید ّ، تنوین ً، کسره اضافه)
- * to Persian story text using Google services:
- * 1. Google Gemini API (`generativelanguage.googleapis.com`) when a Gemini API key is provided.
- * 2. Google Translate Neural Phonetics (`translate.googleapis.com/translate_a/single?dt=rm`) +
- *    curated Persian vocalization lexicon & contextual Ezafe (`ِ` / `ٔ`) engine (works out-of-the-box with no API key).
+ * Smart Persian diacritizer (اعراب‌گذاری هوشمند فارسی) tailored for Modern Tehran Persian:
+ * - Marks contextual Ezafe (`ِ` after consonants, `ٔ` after silent final `ه`, `یِ` after `ا`/`و`)
+ *   and genuinely ambiguous/short-vowel Persian words (homographs, gemination `ّ`, tricky vowels)
+ *   without cluttering clear words or introducing Arabic vowel patterns.
+ *
+ * Strategy:
+ * 1. Google Gemini AI (`gemini-2.5-flash`, `temperature = 0.0`) with Modern Persian few-shot rules
+ *    and strict base-character skeleton verification (never alters or drops a single letter).
+ * 2. Safe offline smart Persian fallback (contextual Ezafe + curated ambiguous-word lexicon).
+ *    Unknown words are intentionally left clean instead of guessing wrong diacritics.
  */
 object PersianVocalizer {
 
-    private const val FATHA = '\u064E'   // َ  (a)
-    private const val KASRA = '\u0650'   // ِ  (e)
-    private const val DAMMA = '\u064F'   // ُ  (o)
-    private const val SHADDA = '\u0651'  // ّ  (gemination)
-    private const val SUKUN = '\u0652'   // ْ
-    private const val TANVIN_FATH = '\u064B' // ً
-    private const val HAMZA_ABOVE = '\u0654' // ٔ (ezafe over ه)
+    private const val FATHA = '\u064E'        // َ  (a)
+    private const val KASRA = '\u0650'        // ِ  (e)
+    private const val DAMMA = '\u064F'        // ُ  (o)
+    private const val SHADDA = '\u0651'       // ّ  (gemination)
+    private const val SUKUN = '\u0652'        // ْ  (stripped in Modern Persian)
+    private const val TANVIN_FATH = '\u064B'  // ً
+    private const val HAMZA_ABOVE = '\u0654'  // ٔ (ezafe over silent ه)
 
     private val DIACRITIC_REGEX = Regex("[\\u064B-\\u0655\\u0670]")
 
@@ -31,14 +36,39 @@ object PersianVocalizer {
 
     fun hasDiacritics(text: String): Boolean = DIACRITIC_REGEX.containsMatchIn(text)
 
+    /**
+     * Cleans common Persian diacritic defects (stacked `هِٔ`, Arabic sukun `ْ`, wrong kasra on `می‌`/`نمی‌`).
+     */
+    fun sanitizePersianDiacritics(text: String): String {
+        return text
+            .replace("\u0652", "")                          // Remove Arabic sukun
+            .replace("ه\u0654\u0650", "ه\u0654")            // Never stack kasra onto هٔ
+            .replace("ه\u0650\u0654", "ه\u0654")
+            .replace(Regex("(?<![\\u0600-\\u06FF])م\u0650ی\u200C"), "می\u200C")     // می‌ is mī, never mey
+            .replace(Regex("(?<![\\u0600-\\u06FF])ن\u064E?م\u0650ی\u200C"), "نمی\u200C")
+            .replace(Regex("(?<![\\u0600-\\u06FF])ن\u0650م\u0650ی\u200C"), "نمی\u200C")
+    }
+
+    /**
+     * Verifies that [candidate] has the exact same base characters as [original] once diacritics
+     * and horizontal whitespace differences are ignored, so an LLM can never alter or drop words.
+     */
+    internal fun matchesBaseSkeleton(original: String, candidate: String): Boolean {
+        fun skeleton(s: String): String = stripDiacritics(s)
+            .replace("ي", "ی")
+            .replace("ك", "ک")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return skeleton(original) == skeleton(candidate)
+    }
+
     suspend fun vocalizePersianText(
         text: String,
         geminiApiKey: String = ""
     ): String = withContext(Dispatchers.IO) {
-        val cleanInput = text.trim()
+        val cleanInput = stripDiacritics(text).trim()
         if (cleanInput.isEmpty()) return@withContext cleanInput
 
-        // 1. If a Google Gemini API key is configured, try Google Gemini AI first
         val trimmedKey = geminiApiKey.trim()
         if (trimmedKey.isNotEmpty()) {
             val geminiResult = tryGoogleGeminiVocalize(cleanInput, trimmedKey)
@@ -47,24 +77,73 @@ object PersianVocalizer {
             }
         }
 
-        // 2. Use Google Translate Neural Phonetics (dt=rm) + Persian Lexicon & Ezafe engine
-        val googlePhoneticsMap = fetchGooglePhoneticHints(stripDiacritics(cleanInput))
-        vocalizeWithGooglePhoneticsAndLexicon(cleanInput, googlePhoneticsMap)
+        // Safe offline smart Persian diacritizer (contextual Ezafe + curated lexicon, zero random guessing)
+        vocalizeWithGooglePhoneticsAndLexicon(cleanInput)
     }
 
     internal fun tryGoogleGeminiVocalize(text: String, apiKey: String): String? {
+        val plain = stripDiacritics(text).trim()
+        if (plain.isEmpty()) return null
+
+        // Process in paragraph batches (<= 1200 chars) so long stories never truncate or drift
+        val paragraphs = plain.split('\n')
+        val batches = mutableListOf<List<String>>()
+        val currentBatch = mutableListOf<String>()
+        var currentLen = 0
+        for (p in paragraphs) {
+            if (currentBatch.isNotEmpty() && currentLen + p.length + 1 > 1200) {
+                batches.add(currentBatch.toList())
+                currentBatch.clear()
+                currentLen = 0
+            }
+            currentBatch.add(p)
+            currentLen += p.length + 1
+        }
+        if (currentBatch.isNotEmpty()) batches.add(currentBatch.toList())
+
+        val outParagraphs = mutableListOf<String>()
+        var anyGeminiSucceeded = false
+
+        for (batch in batches) {
+            val batchText = batch.joinToString("\n")
+            if (batchText.isBlank()) {
+                outParagraphs.addAll(batch)
+                continue
+            }
+            val result = requestGeminiSmartDiacritics(batchText, apiKey)
+            if (result != null && matchesBaseSkeleton(batchText, result)) {
+                outParagraphs.add(sanitizePersianDiacritics(result))
+                anyGeminiSucceeded = true
+            } else {
+                // Safe smart fallback for this batch if Gemini altered any word or failed
+                outParagraphs.add(vocalizeWithGooglePhoneticsAndLexicon(batchText))
+            }
+        }
+
+        return if (anyGeminiSucceeded) outParagraphs.joinToString("\n") else null
+    }
+
+    private fun requestGeminiSmartDiacritics(plainBatch: String, apiKey: String): String? {
         return try {
             val url = URL(
                 "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" +
                     URLEncoder.encode(apiKey, "UTF-8")
             )
             val prompt = buildString {
-                appendLine("متن داستان کودکانه فارسی زیر را به صورت کامل، دقیق و استاندارد اعراب‌گذاری (حرکت‌گذاری) کن تا برای خوانش صوتی (TTS) کاملاً واضح باشد.")
-                appendLine("قوانین:")
-                appendLine("۱. تمام حرکات کوتاه (فتحه َ، کسره ِ، ضمه ُ، تشدید ّ، تنوین ً) و به ویژه کسرهٔ اضافه (ِ یا ٔ) بین موصوف و صفت و مضاف و مضاف‌الیه را بگذار.")
-                appendLine("۲. هیچ کلمه‌ای را تغییر نده، اضافه یا کم نکن و فقط متن اعراب‌گذاری‌شده را بدون هیچ توضیح اضافه‌ای برگردان.")
+                appendLine("متن فارسی زیر را به صورت «اعراب‌گذاری هوشمند و استاندارد فارسی معیار (تهرانی)» حرکت‌گذاری کن.")
+                appendLine("قوانین بسیار مهم:")
+                appendLine("۱. فقط اعراب‌های ضروری و ابهام‌زدا را بگذار: کسرهٔ اضافه (ِ بعد از همخوان، ٔ روی هِ غیرملفوظ بدون کسرهٔ اضافی)، تشدید (ّ)، و حرکات کوتاه (َ ِ ُ) در کلمات هم‌نگاره یا نیازمند تلفظ دقیق (مثل دُرُست، خِرس، گُل، کِرم، قِصّه، پُر، پَر، عَطر، مُهر/مِهر).")
+                appendLine("۲. از قواعد فارسی معیار پیروی کن و هرگز اعراب عربی یا سکون (ْ) نگذار.")
+                appendLine("۳. هرگز روی «می‌» و «نمی‌» کسره نگذار (درست: می‌رفت، می‌خورد؛ غلط: مِی‌رفت).")
+                appendLine("۴. روی «هٔ» هرگز کسره اضافه نکن (درست: کلبه‌ٔ چوبی یا کلبه‌یِ چوبی؛ غلط: کلبه‌ِٔ چوبی).")
+                appendLine("۵. هیچ حرف، نیم‌فاصله، کلمه یا علامت نگارشی را تغییر نده، حذف نکن یا اضافه نکن؛ فقط نشانه‌های حرکت را اضافه کن و فقط خود متن را بدون هیچ توضیحی برگردان.")
                 appendLine()
-                append(stripDiacritics(text))
+                appendLine("مثال:")
+                appendLine("ورودی: خرگوش کوچولو در جنگل سبز زندگی می‌کرد و زیر درخت بلوط به صدای آب گوش می‌داد.")
+                appendLine("خروجی: خَرگوشِ کوچولو در جَنگلِ سبز زندگی می‌کرد و زیرِ دِرختِ بلوط به صدایِ آب گوش می‌داد.")
+                appendLine()
+                appendLine("ورودی:")
+                append(plainBatch)
             }
             val payload = JSONObject().apply {
                 put(
@@ -76,10 +155,16 @@ object PersianVocalizer {
                         )
                     )
                 )
+                put(
+                    "generationConfig",
+                    JSONObject().apply {
+                        put("temperature", 0.0)
+                    }
+                )
             }
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 20_000
-                readTimeout = 35_000
+                readTimeout = 40_000
                 doOutput = true
                 requestMethod = "POST"
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
@@ -93,6 +178,8 @@ object PersianVocalizer {
             val content = first.optJSONObject("content") ?: return null
             val parts = content.optJSONArray("parts") ?: return null
             val outText = parts.optJSONObject(0)?.optString("text", "")?.trim()
+                ?.removePrefix("خروجی:")
+                ?.trim()
             outText?.takeIf { it.isNotEmpty() }
         } catch (_: Exception) {
             null
@@ -100,64 +187,8 @@ object PersianVocalizer {
     }
 
     /**
-     * Queries Google's free `translate.googleapis.com/translate_a/single` endpoint with `dt=rm`
-     * to obtain contextual Persian romanization (vowels a/e/o + ezafe) for words in the text.
-     */
-    internal fun fetchGooglePhoneticHints(plainText: String): Map<String, String> {
-        val hints = mutableMapOf<String, String>()
-        try {
-            val paragraphs = plainText.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
-            for (para in paragraphs) {
-                val encoded = URLEncoder.encode(para, "UTF-8")
-                val url = URL(
-                    "https://translate.googleapis.com/translate_a/single?client=gtx&sl=fa&tl=en&dt=t&dt=rm&q=$encoded"
-                )
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 10_000
-                    readTimeout = 15_000
-                    requestMethod = "GET"
-                    setRequestProperty("User-Agent", "Mozilla/5.0")
-                }
-                if (conn.responseCode !in 200..299) continue
-                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                val outer = JSONArray(body)
-                val sentencesArr = outer.optJSONArray(0) ?: continue
-                val romanBuilder = StringBuilder()
-                for (i in 0 until sentencesArr.length()) {
-                    val item = sentencesArr.optJSONArray(i) ?: continue
-                    val roman = item.optString(3, "")
-                    if (roman.isNotBlank() && roman != "null") {
-                        romanBuilder.append(' ').append(roman)
-                    }
-                }
-                val romanWords = romanBuilder.toString()
-                    .lowercase()
-                    .replace(Regex("[^a-z\\s\\u200c'-]"), " ")
-                    .trim()
-                    .split(Regex("\\s+"))
-                    .filter { it.isNotEmpty() }
-
-                val faWords = para
-                    .replace(Regex("[.،؛!؟?«»()\\[\\]\"…—–-]"), " ")
-                    .trim()
-                    .split(Regex("\\s+"))
-                    .filter { it.isNotEmpty() }
-
-                if (faWords.size == romanWords.size) {
-                    for (idx in faWords.indices) {
-                        hints[faWords[idx]] = romanWords[idx]
-                    }
-                }
-            }
-        } catch (_: Exception) {
-            // Offline or blocked: fall back cleanly to built-in lexicon & morphological rules
-        }
-        return hints
-    }
-
-    /**
-     * Combines our curated Persian lexicon, morphological rules, contextual Ezafe detection,
-     * and Google phonetic vowel projection.
+     * Offline smart Persian diacritizer: applies curated Modern Persian disambiguations
+     * and contextual Ezafe (`ِ` / `ٔ`) without ever guessing random vowels on unknown words.
      */
     internal fun vocalizeWithGooglePhoneticsAndLexicon(
         inputText: String,
@@ -165,9 +196,11 @@ object PersianVocalizer {
     ): String {
         val clean = stripDiacritics(inputText)
         val lines = clean.split('\n')
-        return lines.joinToString("\n") { line ->
-            vocalizeLine(line, googleHints)
-        }
+        return sanitizePersianDiacritics(
+            lines.joinToString("\n") { line ->
+                vocalizeLine(line, googleHints)
+            }
+        )
     }
 
     private val TOKEN_REGEX = Regex("([\\u0600-\\u06FF\\u200C]+)|([^\\u0600-\\u06FF\\u200C]+)")
@@ -203,21 +236,22 @@ object PersianVocalizer {
         nextWord: String?,
         googleRoman: String?
     ): String {
-        // Check if the word ends with explicit Ezafe suffix "ه‌ی" or "هٔ"
+        // Explicit Ezafe suffix "ه‌ی" (e.g. "ستاره‌ی" -> "ستاره‌یِ")
         if (word.endsWith("ه‌ی")) {
             val stem = word.removeSuffix("ه‌ی") + "ه"
-            val vocStem = vocalizeSingleWord(stem, googleRoman)
-            return vocStem + "‌یِ"
+            val vocStem = vocalizeSingleWord(stem)
+            return vocStem + "\u200Cیِ"
         }
+        // Explicit Ezafe suffix "هٔ" (already carries ezafe; never stack kasra on top)
         if (word.endsWith("هٔ")) {
             val stem = word.removeSuffix("هٔ") + "ه"
-            val vocStem = vocalizeSingleWord(stem, googleRoman)
-            return vocStem + HAMZA_ABOVE + KASRA
+            val vocStem = vocalizeSingleWord(stem)
+            return vocStem + HAMZA_ABOVE
         }
 
-        val baseVocalized = vocalizeSingleWord(word, googleRoman)
+        val baseVocalized = vocalizeSingleWord(word)
 
-        // Check if contextual Ezafe (کسره اضافه) should link this word to nextWord
+        // Contextual Ezafe (کسره اضافه) linking noun/preposition to following modifier/possessor
         if (nextWord != null && shouldAddEzafe(word, nextWord, googleRoman)) {
             return appendEzafe(baseVocalized, word)
         }
@@ -226,12 +260,12 @@ object PersianVocalizer {
     }
 
     private fun appendEzafe(vocalizedWord: String, plainWord: String): String {
-        if (vocalizedWord.endsWith(KASRA) || vocalizedWord.endsWith("$HAMZA_ABOVE$KASRA")) {
+        if (vocalizedWord.endsWith(KASRA) || vocalizedWord.endsWith(HAMZA_ABOVE)) {
             return vocalizedWord
         }
         return when {
             plainWord.endsWith("ه") && !plainWord.endsWith("اه") && !plainWord.endsWith("وه") ->
-                vocalizedWord + HAMZA_ABOVE + KASRA
+                vocalizedWord + HAMZA_ABOVE
             plainWord.endsWith("ا") || plainWord.endsWith("و") ->
                 vocalizedWord + "یِ"
             else ->
@@ -241,20 +275,22 @@ object PersianVocalizer {
 
     private fun shouldAddEzafe(word: String, nextWord: String, googleRoman: String?): Boolean {
         if (word in NON_EZAFE_WORDS || nextWord in NEVER_FOLLOWS_EZAFE) return false
-        if (word.startsWith("می‌") || word.startsWith("نمی‌") || word.startsWith("ب")) {
-            if (word in VERB_FORMS || word.endsWith("ند") || word.endsWith("ید") || word.endsWith("یم") || word.endsWith("ست")) {
-                return false
-            }
-        }
-        if (word.endsWith("ی") && word.length > 3 && !word.endsWith("های") && word !in NOUNS_ENDING_IN_YE) {
+        if (word.startsWith("می‌") || word.startsWith("نمی‌")) return false
+        if (word in VERB_FORMS) return false
+        if (word.endsWith("ی") && word.length > 3 && !word.endsWith("های") && word !in NOUNS_ENDING_IN_YE && word !in EZAFE_HEAD_NOUNS) {
             // Indefinite "ی" (یاء نکره) does not take ezafe
             return false
         }
         // Plural construct "های" always takes ezafe before a modifier/possessor
         if (word.endsWith("های")) return true
 
-        // Google phonetic hint ending with "-e" or "-ye" indicates ezafe
+        // Explicit phonetic hint ending with "-e" or "-ye"
         if (googleRoman != null && (googleRoman.endsWith("-e") || googleRoman.endsWith("-ye"))) {
+            return true
+        }
+
+        // Prepositions that take ezafe (e.g. زیرِ، رویِ، کنارِ)
+        if (word in PREPOSITIONS_WITH_EZAFE) {
             return true
         }
 
@@ -262,14 +298,11 @@ object PersianVocalizer {
         if (word in EZAFE_HEAD_NOUNS && (nextWord in ADJECTIVES || nextWord in EZAFE_HEAD_NOUNS || nextWord in POSSESSOR_NOUNS)) {
             return true
         }
-        if (word in PREPOSITIONS_WITH_EZAFE) {
-            return true
-        }
         return false
     }
 
-    private fun vocalizeSingleWord(word: String, googleRoman: String?): String {
-        LEXICON[word]?.let { return it }
+    private fun vocalizeSingleWord(word: String): String {
+        SMART_LEXICON[word]?.let { return it }
 
         // Handle compound words with ZWNJ (نیم‌فاصله) such as "می‌کرد", "کم‌نور", "شاخه‌های"
         if ('\u200C' in word) {
@@ -277,86 +310,33 @@ object PersianVocalizer {
             if (parts.size == 2) {
                 val p1 = parts[0]
                 val p2 = parts[1]
+                // Never put kasra on می‌ or نمی‌
                 if (p1 == "می" || p1 == "نمی") {
-                    val vPrefix = if (p1 == "می") "مِی" else "نِمِی"
-                    val vStem = LEXICON[p2] ?: vocalizeVerbStem(p2, googleRoman)
-                    return "$vPrefix\u200C$vStem"
+                    val vStem = SMART_LEXICON[p2] ?: p2
+                    return "$p1\u200C$vStem"
                 }
                 if (p2 in SUFFIX_MAP) {
-                    val vStem = vocalizeSingleWord(p1, null)
+                    val vStem = SMART_LEXICON[p1] ?: p1
                     return "$vStem\u200C${SUFFIX_MAP[p2]}"
                 }
-                val v1 = vocalizeSingleWord(p1, null)
-                val v2 = vocalizeSingleWord(p2, null)
+                val v1 = SMART_LEXICON[p1] ?: p1
+                val v2 = SMART_LEXICON[p2] ?: p2
                 return "$v1\u200C$v2"
             }
         }
 
-        // Handle common attached suffixes (های، ها، شان، مان، تان، اش، ات، ام، تر، ترین)
+        // Handle common attached suffixes when the stem is in our curated lexicon
         for ((suffix, vocSuffix) in ATTACHED_SUFFIXES) {
             if (word.length > suffix.length + 1 && word.endsWith(suffix)) {
                 val stem = word.removeSuffix(suffix)
-                LEXICON[stem]?.let { vocStem ->
+                SMART_LEXICON[stem]?.let { vocStem ->
                     return vocStem + vocSuffix
                 }
             }
         }
 
-        // Fallback: project Google phonetic hint onto consonant skeleton, or apply Persian default vowel pattern
-        if (!googleRoman.isNullOrBlank()) {
-            return projectRomanVowels(word, googleRoman)
-        }
-        return applyDefaultPersianPattern(word)
-    }
-
-    private fun vocalizeVerbStem(stem: String, googleRoman: String?): String {
-        LEXICON[stem]?.let { return it }
-        if (!googleRoman.isNullOrBlank()) {
-            return projectRomanVowels(stem, googleRoman.removePrefix("mi").removePrefix("nemi"))
-        }
-        return applyDefaultPersianPattern(stem)
-    }
-
-    private fun projectRomanVowels(persianWord: String, roman: String): String {
-        if (persianWord.isEmpty()) return persianWord
-        val cleanRoman = roman.filter { it in 'a'..'z' }
-        val vowels = cleanRoman.filter { it in "aeou" }
-        if (vowels.isEmpty()) return applyDefaultPersianPattern(persianWord)
-
-        val sb = StringBuilder()
-        var vIdx = 0
-        for (i in persianWord.indices) {
-            val ch = persianWord[i]
-            sb.append(ch)
-            val isLast = i == persianWord.lastIndex
-            val nextCh = if (!isLast) persianWord[i + 1] else ' '
-            val isLongVowel = ch in "آاوی"
-            val nextIsLongVowel = nextCh in "آاوی"
-
-            if (!isLast && !isLongVowel && !nextIsLongVowel && ch != '\u200C' && vIdx < vowels.length) {
-                val v = vowels[vIdx]
-                vIdx++
-                when (v) {
-                    'a' -> sb.append(FATHA)
-                    'e' -> sb.append(KASRA)
-                    'o', 'u' -> sb.append(DAMMA)
-                }
-            }
-        }
-        return sb.toString()
-    }
-
-    private fun applyDefaultPersianPattern(word: String): String {
-        if (word.length <= 1) return word
-        val sb = StringBuilder()
-        for (i in word.indices) {
-            val ch = word[i]
-            sb.append(ch)
-            if (i == 0 && ch !in "آاوی" && word.getOrNull(1) !in listOf('ا', 'و', 'ی', 'آ', '\u200C')) {
-                sb.append(FATHA)
-            }
-        }
-        return sb.toString()
+        // Smart mode: leave unknown words clean rather than guessing wrong diacritics
+        return word
     }
 
     private val SUFFIX_MAP = mapOf(
@@ -412,8 +392,8 @@ object PersianVocalizer {
 
     private val PREPOSITIONS_WITH_EZAFE = setOf(
         "زیر", "روی", "کنار", "پشت", "بالای", "جلوی", "میان", "دور", "سمت", "فراز",
-        "لابه‌لای", "درون", "بیرون", "نزدیک", "وسط"
-    )
+        "لابه‌لای", "درون", "بیرون", "نزدیک", "وسط", "مثل", "برای", "به", "اسم", "تمام", "مراقب"
+    ) - setOf("به")
 
     private val NOUNS_ENDING_IN_YE = setOf(
         "لالایی", "جایی", "صدایی", "آشنایی", "روشنایی", "تاریکی", "خوشحالی", "مهربانی", "زندگی"
@@ -441,7 +421,7 @@ object PersianVocalizer {
         "شبانه", "شبانه‌اش", "شیرین", "عمیق", "برفی", "قهوه‌ای", "چوبی", "نفتی", "پشمی",
         "پشمی‌اش", "گرد", "پنبه‌ای", "سفید", "سرمه‌ای", "بلورین", "ملایم", "ملایم‌تر",
         "سنگین", "قدیمی", "خنک", "بید", "بلندترین", "دانا", "دل‌نشین", "شب‌بو", "خوش",
-        "خوشی", "زیبا", "قشنگ", "روشن"
+        "خوشی", "زیبا", "روشن"
     )
 
     private val POSSESSOR_NOUNS = setOf(
@@ -459,307 +439,104 @@ object PersianVocalizer {
         "می‌گذرد", "می‌رسد", "می‌کنند", "بسته‌اند", "ببند", "بگذار", "ببرد"
     )
 
-    private val LEXICON: Map<String, String> = mapOf(
-        // Common bedtime & story words
-        "یکی" to "یِکی",
-        "بود" to "بود",
-        "نبود" to "نَبود",
-        "زیر" to "زیرِ",
+    /**
+     * Curated Smart Modern Tehran Persian lexicon:
+     * Only marks short vowels & gemination (`ّ`) where helpful for clear pronunciation,
+     * with zero hardcoded trailing Ezafe (Ezafe is added strictly by context).
+     */
+    private val SMART_LEXICON: Map<String, String> = mapOf(
         "گنبد" to "گُنبَد",
         "کبود" to "کَبود",
-        "در" to "دَر",
-        "جنگل" to "جَنگَل",
-        "جنگلی" to "جَنگَلی",
-        "سبز" to "سَبز",
-        "و" to "وَ",
-        "آرام" to "آرام",
-        "آرامی" to "آرامی",
+        "جنگل" to "جَنگل",
+        "جنگلی" to "جَنگلی",
         "خرگوش" to "خَرگوش",
-        "کوچولو" to "کوچولو",
-        "کوچولویی" to "کوچولویی",
-        "به" to "بِه",
-        "اسم" to "اِسمِ",
-        "پنبه" to "پَنبِه",
-        "زندگی" to "زِندِگی",
-        "می‌کرد" to "مِی‌کَرد",
-        "گوش" to "گوش",
-        "گوش‌های" to "گوش‌هایِ",
+        "پنبه" to "پَنبه",
         "دراز" to "دِراز",
         "نرم" to "نَرم",
-        "نرمی" to "نَرمی",
-        "داشت" to "داشت",
-        "هر" to "هَر",
-        "روز" to "روز",
         "عصر" to "عَصر",
-        "وقتی" to "وَقتی",
-        "خورشید" to "خُورشید",
-        "پشت" to "پُشتِ",
-        "تپه" to "تَپِّه",
-        "تپه‌های" to "تَپِّه‌هایِ",
-        "تپه‌ی" to "تَپِّه‌یِ",
-        "مخملی" to "مَخمَلی",
+        "تپه" to "تَپّه",
+        "تپه‌های" to "تَپّه‌هایِ",
+        "تپه‌ی" to "تَپّه‌یِ",
+        "مخملی" to "مَخملی",
         "غروب" to "غُروب",
-        "کنار" to "کِنارِ",
-        "جویبار" to "جویبار",
-        "می‌نشست" to "مِی‌نِشَست",
-        "صدای" to "صِدایِ",
-        "صدا" to "صِدا",
-        "صدایی" to "صِدایی",
-        "آب" to "آب",
-        "می‌داد" to "مِی‌داد",
-        "یک" to "یِک",
-        "شب" to "شَب",
-        "که" to "کِه",
-        "آسمان" to "آسِمان",
         "پر" to "پُر",
-        "از" to "اَز",
-        "ستاره" to "سِتارِه",
-        "ستاره‌ها" to "سِتارِه‌ها",
-        "ستاره‌های" to "سِتارِه‌هایِ",
-        "ستاره‌ی" to "سِتارِه‌یِ",
+        "ستاره" to "سِتاره",
+        "ستاره‌ها" to "سِتاره‌ها",
+        "ستاره‌های" to "سِتاره‌هایِ",
         "درخشان" to "دِرَخشان",
-        "شده" to "شُدِه",
-        "دید" to "دید",
-        "نقره‌ای" to "نُقرِه‌ای",
-        "بالای" to "بالایِ",
-        "درخت" to "دِرَخت",
-        "درختان" to "دِرَختان",
+        "نقره‌ای" to "نُقره‌ای",
+        "درخت" to "دِرخت",
+        "درختان" to "دِرختان",
         "بلوط" to "بَلوط",
         "کهنسال" to "کُهَنسال",
-        "چشمک" to "چِشمَک",
-        "می‌زند" to "مِی‌زَنَد",
-        "او" to "او",
-        "با" to "با",
+        "چشمک" to "چِشمک",
         "کنجکاوی" to "کُنجکاوی",
-        "شادی" to "شادی",
-        "خزه‌پوش" to "خَزِه‌پوش",
-        "بالا" to "بالا",
-        "رفت" to "رَفت",
-        "تا" to "تا",
-        "نزدیک" to "نَزدیک",
-        "نزدیک‌تر" to "نَزدیک‌تَر",
-        "شود" to "شَوَد",
-        "نور" to "نور",
-        "نورشان" to "نورِشان",
-        "گرم" to "گَرم",
-        "گرمش" to "گَرمَش",
-        "مهربان" to "مِهرَبان",
-        "مهربانش" to "مِهرَبانَش",
-        "مهربانی" to "مِهرَبانی",
-        "را" to "را",
-        "ببیند" to "بِبینَد",
-        "ناگهان" to "ناگَهان",
-        "لابه‌لای" to "لابِه‌لایِ",
-        "شاخه" to "شاخِه",
-        "شاخه‌های" to "شاخِه‌هایِ",
-        "شاخه‌ی" to "شاخِه‌یِ",
-        "تاریک" to "تاریک",
-        "تاریکی" to "تاریکی",
-        "خش‌خش" to "خِش‌خِشِ",
-        "آمد" to "آمَد",
-        "چند" to "چَند",
-        "کرم" to "کِرمِ",
+        "خزه‌پوش" to "خَزه‌پوش",
+        "مهربان" to "مِهربان",
+        "مهربانش" to "مِهربانش",
+        "مهربانی" to "مِهربانی",
+        "خش‌خش" to "خِش‌خِش",
+        "کرم" to "کِرم",
         "کرم‌های" to "کِرم‌هایِ",
-        "شب‌تاب" to "شَب‌تاب",
         "طلایی" to "طَلایی",
-        "دور" to "دُورِ",
         "شروع" to "شُروع",
-        "رقصیدن" to "رَقصیدَن",
-        "کردند" to "کَردَند",
-        "راه" to "راه",
-        "لانه" to "لانِه",
-        "لانه‌ی" to "لانِه‌یِ",
-        "لانه‌هایشان" to "لانِه‌هایِشان",
-        "مثل" to "مِثلِ",
-        "فانوس" to "فانوس",
-        "فانوس‌های" to "فانوس‌هایِ",
         "کوچک" to "کوچَک",
-        "کوچکش" to "کوچَکَش",
-        "کوچکی" to "کوچَکی",
-        "برایش" to "بَرایَش",
+        "کوچکش" to "کوچَکش",
         "روشن" to "رُوشَن",
-        "گفتند" to "گُفتَند",
-        "مراقب" to "مُراقِبِ",
-        "خواب" to "خواب",
-        "همه" to "هَمِه",
-        "همه‌ی" to "هَمِه‌یِ",
-        "همه‌جا" to "هَمِه‌جا",
-        "بچه" to "بَچِّه",
-        "بچه‌ها" to "بَچِّه‌ها",
-        "بچه‌های" to "بَچِّه‌هایِ",
-        "است" to "اَست",
-        "دلی" to "دِلی",
-        "نرمش" to "نَرمَش",
-        "برگشت" to "بَرگَشت",
+        "مراقب" to "مُراقب",
+        "بچه" to "بَچّه",
+        "بچه‌ها" to "بَچّه‌ها",
+        "بچه‌های" to "بَچّه‌هایِ",
         "پتوی" to "پَتویِ",
-        "برگی‌اش" to "بَرگی‌اَش",
-        "روی" to "رویِ",
-        "خودش" to "خُودَش",
-        "کشید" to "کِشید",
-        "آرزوهای" to "آرزوهایِ",
-        "قشنگ" to "قَشَنگ",
-        "قشنگش" to "قَشَنگَش",
-        "قشنگت" to "قَشَنگَت",
-        "آهسته" to "آهِستِه",
-        "نسیم" to "نَسیم",
-        "شبانه" to "شَبانِه",
-        "شبانه‌اش" to "شَبانِه‌اَش",
-        "زمزمه" to "زَمزَمِه",
-        "کرد" to "کَرد",
-        "چشم" to "چِشم",
-        "چشم‌های" to "چِشم‌هایِ",
-        "چشم‌هایش" to "چِشم‌هایَش",
-        "چشم‌هایت" to "چِشم‌هایَت",
-        "چشم‌هایشان" to "چِشم‌هایِشان",
-        "بست" to "بَست",
-        "بسته‌اند" to "بَستِه‌اَند",
-        "لبخندی" to "لَبخَندی",
-        "شیرین" to "شیرین",
-        "خوابی" to "خوابی",
+        "زمزمه" to "زَمزَمه",
         "عمیق" to "عَمیق",
         "فرو" to "فُرو",
-        // Bear story words
-        "دامنه" to "دامَنِه",
-        "دامنه‌ی" to "دامَنِه‌یِ",
-        "کوهستان" to "کوهِستان",
-        "برفی" to "بَرفی",
         "خرس" to "خِرس",
-        "قهوه‌ای" to "قَهوِه‌ای",
+        "قهوه‌ای" to "قَهوه‌ای",
         "فندق" to "فَندُق",
-        "کلبه" to "کُلبِه",
-        "کلبه‌ی" to "کُلبِه‌یِ",
-        "چوبی" to "چوبی",
-        "مادرش" to "مادَرَش",
+        "کلبه" to "کُلبه",
         "چراغ" to "چِراغ",
-        "چراغ‌های" to "چِراغ‌هایِ",
-        "نفتی" to "نَفتی",
         "کم‌نور" to "کَم‌نور",
-        "شال‌گردن" to "شال‌گَردَن",
-        "پشمی‌اش" to "پَشمی‌اَش",
-        "گردنش" to "گَردَنَش",
-        "می‌پیچید" to "مِی‌پیچید",
-        "پنجره" to "پَنجِرِه",
-        "پنجره‌ی" to "پَنجِرِه‌یِ",
-        "ماه" to "ماه",
         "گرد" to "گِرد",
-        "نگاه" to "نِگاه",
-        "امشب" to "اِمشَب",
-        "ابر" to "اَبر",
-        "ابرهای" to "اَبرهایِ",
-        "پنبه‌ای" to "پَنبِه‌ای",
+        "پنبه‌ای" to "پَنبه‌ای",
         "سفید" to "سِفید",
         "درست" to "دُرُست",
-        "جلوی" to "جُلُویِ",
-        "اتاق" to "اُتاق",
-        "پایین" to "پایین",
-        "ایستاد" to "ایستاد",
-        "خوشحالی" to "خُوشحالی",
-        "پرید" to "پَرید",
-        "قایق" to "قایِق",
-        "دریای" to "دَریایِ",
-        "سرمه‌ای" to "سُرمِه‌ای",
-        "سمت" to "سَمتِ",
-        "حرکت" to "حَرِکَت",
-        "میانه" to "میانِه",
-        "میانه‌ی" to "میانِه‌یِ",
-        "میان" to "میانِ",
-        "جمع" to "جَمع",
-        "شدند" to "شُدَند",
+        "سرمه‌ای" to "سُرمه‌ای",
+        "حرکت" to "حَرِکت",
         "بلورین" to "بُلورین",
-        "برای" to "بَرایِ",
-        "قصه" to "قِصِّه",
-        "قصه‌ی" to "قِصِّه‌یِ",
-        "قصه‌های" to "قِصِّه‌هایِ",
-        "بوی" to "بویِ",
-        "کاج" to "کاج",
+        "قصه" to "قِصّه",
+        "قصه‌های" to "قِصّه‌هایِ",
         "عسل" to "عَسَل",
-        "تمام" to "تَمامِ",
-        "ملایم" to "مُلایِم",
-        "ملایم‌تر" to "مُلایِم‌تَر",
-        "دوباره" to "دُوبارِه",
-        "تخت‌خواب" to "تَخت‌خواب",
-        "برگرداند" to "بَرگَرداند",
+        "ملایم" to "مُلایم",
+        "ملایم‌تر" to "مُلایم‌تر",
         "پلک‌های" to "پِلک‌هایِ",
-        "سنگین" to "سَنگین",
-        "خمیازه" to "خَمیازِه",
-        "خمیازه‌ی" to "خَمیازِه‌یِ",
-        "سرش" to "سَرَش",
+        "خمیازه" to "خَمیازه",
         "بالش" to "بالِش",
-        "گذاشت" to "گُذاشت",
         "صبح" to "صُبح",
-        "سفرهای" to "سَفَرهایِ",
-        // Lullaby story words
-        "خانه‌ها" to "خانِه‌ها",
-        "یکی‌یکی" to "یِکی‌یِکی",
-        "خاموش" to "خاموش",
-        "می‌شوند" to "مِی‌شَوَند",
         "سکوت" to "سُکوت",
-        "می‌کند" to "مِی‌کُنَد",
         "قدیمی" to "قَدیمی",
-        "بیدار" to "بیدار",
-        "می‌شود" to "مِی‌شَوَد",
-        "لالایی" to "لالایی",
-        "بخواند" to "بِخوانَد",
-        "برگ‌های" to "بَرگ‌هایِ",
-        "بید" to "بید",
         "وزش" to "وَزِش",
         "خنک" to "خُنُک",
-        "هم" to "هَم",
-        "می‌خورند" to "مِی‌خُورَند",
-        "آهنگی" to "آهَنگی",
-        "می‌سازند" to "مِی‌سازَند",
-        "بر" to "بَر",
-        "فراز" to "فَرازِ",
-        "بلندترین" to "بُلَندتَرین",
+        "بلندترین" to "بُلندترین",
         "جغد" to "جُغد",
-        "دانا" to "دانا",
-        "پرهای" to "پَرهایِ",
-        "نشسته" to "نِشَستِه",
-        "هیچ" to "هیچ",
-        "پرنده" to "پَرَندِه",
-        "سنجاب" to "سَنجاب",
-        "سنجاب‌های" to "سَنجاب‌هایِ",
-        "نترسد" to "نَتَرسَد",
-        "آرام‌ترین" to "آرام‌تَرین",
-        "آغاز" to "آغاز",
-        "دل‌نشین" to "دِل‌نِشین",
-        "می‌گذرد" to "مِی‌گُذَرَد",
-        "می‌رسد" to "مِی‌رِسَد",
         "نت" to "نُت",
-        "این" to "این",
+        "گل" to "گُل",
         "گل‌های" to "گُل‌هایِ",
-        "شب‌بو" to "شَب‌بو",
-        "عطر" to "عِطر",
-        "خوشی" to "خُوشی",
-        "هوا" to "هَوا",
-        "پخش" to "پَخش",
-        "می‌کنند" to "مِی‌کُنَند",
-        "حالا" to "حالا",
-        "دیگر" to "دیگَر",
-        "جوجه‌ها" to "جوجِه‌ها",
-        "وقت" to "وَقت",
-        "عزیزم" to "عَزیزَم",
-        "ببند" to "بِبَند",
-        "بگذار" to "بُگذار",
-        "تو" to "تُو",
-        "دنیای" to "دُنیایِ",
-        "رویاهای" to "رُویاهایِ",
-        "ببرد" to "بِبَرَد",
-        "سلام" to "سَلام",
-        "می‌خواهم" to "مِی‌خواهَم",
-        "برایت" to "بَرایَت",
-        "تعریف" to "تَعریف",
-        "کنم" to "کُنَم",
-        "خوب" to "خوب",
-        "کن" to "کُن",
-        "غیر" to "غَیر",
-        "خدا" to "خُدا",
-        "هیچ‌کس" to "هیچ‌کَس",
-        "کوچولوی" to "کوچولویِ",
-        "مهتابی" to "مَهتابی",
-        "سفر" to "سَفَر",
-        "خواب‌آلود" to "خواب‌آلود",
-        "افسانه" to "اَفسانِه",
-        "افسانه‌ی" to "اَفسانِه‌یِ"
+        "عطر" to "عَطر",
+        "گوش‌های" to "گوش‌هایِ",
+        "شاخه‌های" to "شاخه‌هایِ",
+        "فانوس‌های" to "فانوس‌هایِ",
+        "چشم‌های" to "چشم‌هایِ",
+        "چشم‌هایش" to "چشم‌هایَش",
+        "چشم‌هایت" to "چشم‌هایَت",
+        "چشم‌هایشان" to "چشم‌هایِشان",
+        "ابرهای" to "ابرهایِ",
+        "برگ‌های" to "برگ‌هایِ",
+        "پرهای" to "پَرهایِ",
+        "سنجاب‌های" to "سَنجاب‌هایِ",
+        "رویاهای" to "رویاهایِ",
+        "آرزوهای" to "آرزوهایِ",
+        "سفرهای" to "سفرهایِ",
+        "افسانه" to "اَفسانه"
     )
 }

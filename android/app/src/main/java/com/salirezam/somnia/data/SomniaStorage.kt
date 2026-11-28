@@ -360,8 +360,7 @@ class SomniaStorage(private val context: Context) {
             val title = obj.getString("title")
             val rawText = obj.getString("text")
             val upgradedBuiltIn = builtInStoryDefaultText(storyId)
-            val needsVocalUpgrade = lang == StoryLanguage.FA && !PersianVocalizer.hasDiacritics(rawText)
-            val wasUpgraded = upgradedBuiltIn != null && (rawText.length < 350 || needsVocalUpgrade)
+            val wasUpgraded = upgradedBuiltIn != null && rawText.length < 350
             val text = if (wasUpgraded) upgradedBuiltIn ?: rawText else rawText
 
             val scenesArr = obj.optJSONArray("scenes")

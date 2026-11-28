@@ -1339,16 +1339,19 @@ class SomniaCloudGenerator(
                 onProgress = onProgress
             )
         }
-        val vocalizedStoryText = if (language == StoryLanguage.FA && !PersianVocalizer.hasDiacritics(storyText)) {
+        // Modern neural TTS engines (Gemini 3.8 Flash TTS, Pocket-TTS Farsi, OmniVoice, Raavi, Cilla-Mini)
+        // understand natural Persian context natively and sound cleaner without synthetic fallback diacritics.
+        // Only legacy Google Translate TTS (tl=ar) benefits from automatic vocalization.
+        val vocalizedStoryText = if (
+            engine == VoiceEngine.GOOGLE_TTS &&
+            language == StoryLanguage.FA &&
+            !PersianVocalizer.hasDiacritics(storyText)
+        ) {
             PersianVocalizer.vocalizePersianText(storyText, geminiApiKey)
         } else {
             storyText
         }
-        val vocalizedRefText = if (language == StoryLanguage.FA && !PersianVocalizer.hasDiacritics(refText)) {
-            PersianVocalizer.vocalizeWithGooglePhoneticsAndLexicon(refText)
-        } else {
-            refText
-        }
+        val vocalizedRefText = refText
 
         when (engine) {
             VoiceEngine.RAAVI_TTS -> false

@@ -57,6 +57,7 @@ import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Forward10
+import androidx.compose.material.icons.outlined.FormatClear
 import androidx.compose.material.icons.outlined.Forward5
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Image
@@ -473,6 +474,9 @@ fun SomniaApp(
                     },
                     onVocalizeStoryText = { apiKey, alsoRegenVoice, engine ->
                         viewModel.vocalizeStoryText(activeStory.id, apiKey, alsoRegenVoice, engine)
+                    },
+                    onStripStoryDiacritics = {
+                        viewModel.stripStoryDiacritics(activeStory.id)
                     },
                     canDeleteStory = state.stories.size > 1,
                     onEditStory = {
@@ -1428,6 +1432,7 @@ private fun NowPlayingSheet(
     onRegenerateVoice: (List<String>, VoiceEngine, String, String) -> Unit,
     onRegenerateCovers: (CoverEngine, String, String, String) -> Unit,
     onVocalizeStoryText: (String, Boolean, VoiceEngine) -> Unit,
+    onStripStoryDiacritics: () -> Unit = {},
     onSaveVoiceGeminiId: (String, String) -> Unit = { _, _ -> },
     canDeleteStory: Boolean,
     onEditStory: () -> Unit,
@@ -1616,7 +1621,7 @@ private fun NowPlayingSheet(
                             },
                             text = {
                                 Text(
-                                    text = if (isFa) "اعراب‌گذاری متن (Google AI)" else "Vocalize Text (Google AI)",
+                                    text = if (isFa) "اعراب‌گذاری هوشمند متن (Google AI)" else "Smart Persian Diacritics (Google AI)",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.textPrimary
                                 )
@@ -1629,6 +1634,30 @@ private fun NowPlayingSheet(
                                 confirmTarget = RegenerateConfirmTarget.VOCALIZE
                             }
                         )
+                        if (com.salirezam.somnia.network.PersianVocalizer.hasDiacritics(story.text)) {
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.FormatClear,
+                                        contentDescription = null,
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        text = if (isFa) "حذف اعراب متن" else "Remove Diacritics",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.textPrimary
+                                    )
+                                },
+                                enabled = !isGenerating,
+                                onClick = {
+                                    isOptionsMenuOpen = false
+                                    onStripStoryDiacritics()
+                                }
+                            )
+                        }
                     }
                     if (canDeleteStory) {
                         HorizontalDivider(color = colors.divider, thickness = 0.5.dp)
@@ -2745,13 +2774,22 @@ private fun AddStorySheet(
             Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                if (com.salirezam.somnia.network.PersianVocalizer.hasDiacritics(text)) {
+                    QuietPillButton(
+                        text = if (isFa) "حذف اعراب" else "Remove Diacritics",
+                        onClick = {
+                            text = com.salirezam.somnia.network.PersianVocalizer.stripDiacritics(text)
+                        }
+                    )
+                }
                 QuietPillButton(
                     text = if (isVocalizing) {
                         if (isFa) "در حال اعراب‌گذاری..." else "Vocalizing..."
                     } else {
-                        if (isFa) "اعراب‌گذاری هوشمند با گوگل (افزودن َ ِ ُ)" else "AI Vocalize Persian (Google Diacritics)"
+                        if (isFa) "اعراب‌گذاری هوشمند" else "Smart Diacritics"
                     },
                     onClick = {
                         if (text.isNotBlank() && !isVocalizing) {

@@ -1251,6 +1251,31 @@ class SomniaViewModel : ViewModel() {
         }
     }
 
+    fun stripStoryDiacritics(storyId: String) {
+        val story = _state.value.stories.find { it.id == storyId } ?: return
+        val stripped = PersianVocalizer.stripDiacritics(story.text)
+        updateStoryById(storyId) { s ->
+            val existingCoverPaths = s.scenes.associate { sc -> sc.index to sc.localImagePath }
+            val updatedScenes = buildStoryScenes(s.title, stripped, s.illustration.motif).map { sc ->
+                sc.copy(localImagePath = existingCoverPaths[sc.index])
+            }
+            s.copy(
+                text = stripped,
+                scenes = updatedScenes
+            )
+        }
+        val isFa = _state.value.uiLanguage == StoryLanguage.FA
+        _state.update {
+            it.copy(
+                lastGenerationMessage = if (isFa) {
+                    "اعراب‌ها از متن قصه حذف شدند."
+                } else {
+                    "Diacritics removed from story text."
+                }
+            )
+        }
+    }
+
     fun generateStoryAssets(
         storyId: String,
         voiceEngine: VoiceEngine = _state.value.selectedVoiceEngine,
@@ -1263,17 +1288,6 @@ class SomniaViewModel : ViewModel() {
         val cancelToken = CancellationToken()
         val job = viewModelScope.launch {
             try {
-                val curStory = _state.value.stories.find { it.id == storyId }
-                if (curStory != null && curStory.language == StoryLanguage.FA && !PersianVocalizer.hasDiacritics(curStory.text)) {
-                    val vocalized = PersianVocalizer.vocalizePersianText(curStory.text, _state.value.geminiApiKey)
-                    updateStoryById(storyId) { s ->
-                        val existingCoverPaths = s.scenes.associate { sc -> sc.index to sc.localImagePath }
-                        val updatedScenes = buildStoryScenes(s.title, vocalized, s.illustration.motif).map { sc ->
-                            sc.copy(localImagePath = existingCoverPaths[sc.index])
-                        }
-                        s.copy(text = vocalized, scenes = updatedScenes)
-                    }
-                }
                 if (cancelToken.isCancelled) return@launch
                 generateSceneCoversInternal(
                     somniaStorage = somniaStorage,
