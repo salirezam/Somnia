@@ -128,4 +128,4 @@ To build all multi-ABI + universal release APKs locally:
 
 ## 📄 License
 
-Licensed under the **[Somnia Non-Commercial License](LICENSE)** — free to use, modify, and share for **personal, educational, and non-commercial** purposes only. Commercial use is not permitted without written permission.
+Licensed under the **[PolyForm Noncommercial License 1.0.0 (`PolyForm-Noncommercial-1.0.0`)](LICENSE)** — free to use, modify, and share for **personal, educational, and non-commercial** purposes only. Commercial use is not permitted without written permission.
