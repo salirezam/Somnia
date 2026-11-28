@@ -123,3 +123,9 @@ To build all multi-ABI + universal release APKs locally:
 ```powershell
 .\gradlew.bat :app:assembleRelease -PenableAbiSplits=true
 ```
+
+---
+
+## 📄 License
+
+Licensed under the **[Somnia Non-Commercial License](LICENSE)** — free to use, modify, and share for **personal, educational, and non-commercial** purposes only. Commercial use is not permitted without written permission.
