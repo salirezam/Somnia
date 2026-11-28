@@ -1,6 +1,11 @@
 package com.salirezam.somnia
 
+import android.content.Intent
 import android.media.MediaPlayer
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -14,8 +19,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.salirezam.somnia.audio.VoiceRecorderController
+import com.salirezam.somnia.cloud.DriveBackupEngine
+import com.salirezam.somnia.cloud.GoogleAuthManager
 import com.salirezam.somnia.data.SomniaStorage
 import com.salirezam.somnia.model.StoryLanguage
+import com.salirezam.somnia.share.SomniaShareManager
 import com.salirezam.somnia.ui.SomniaApp
 import com.salirezam.somnia.ui.SomniaViewModel
 import kotlinx.coroutines.delay
@@ -26,6 +34,8 @@ class MainActivity : ComponentActivity() {
     private val viewModel: SomniaViewModel by viewModels()
     private lateinit var storage: SomniaStorage
     private lateinit var voiceRecorder: VoiceRecorderController
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private var mediaPlayer: MediaPlayer? = null
     private var activeMediaFilePath: String? = null
@@ -40,6 +50,33 @@ class MainActivity : ComponentActivity() {
         storage = SomniaStorage(this)
         voiceRecorder = VoiceRecorderController(this)
         viewModel.attachStorage(storage)
+
+        val authManager = GoogleAuthManager(applicationContext)
+        val driveEngine = DriveBackupEngine()
+        val shareManager = SomniaShareManager()
+        val cm = getSystemService(ConnectivityManager::class.java)
+        connectivityManager = cm
+        viewModel.attachCloudServices(
+            authManager = authManager,
+            backupEngine = driveEngine,
+            somniaShareManager = shareManager,
+            networkAvailableProvider = { isOnline(cm) }
+        )
+
+        if (cm != null) {
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    viewModel.onNetworkAvailable()
+                }
+            }
+            networkCallback = cb
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            runCatching { cm.registerNetworkCallback(req, cb) }
+        }
+
+        handleIncomingShareIntent(intent)
 
         tts = TextToSpeech(this) { status ->
             ttsReady = (status == TextToSpeech.SUCCESS)
@@ -180,7 +217,29 @@ class MainActivity : ComponentActivity() {
         activeMediaFilePath = null
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIncomingShareIntent(intent)
+    }
+
+    private fun handleIncomingShareIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_VIEW) {
+            val uri = intent.data ?: return
+            viewModel.importSharedBundleFromUri(applicationContext, uri)
+        }
+    }
+
+    private fun isOnline(cm: ConnectivityManager?): Boolean {
+        val active = cm?.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
     override fun onDestroy() {
+        networkCallback?.let { cb ->
+            runCatching { connectivityManager?.unregisterNetworkCallback(cb) }
+        }
+        networkCallback = null
         voiceRecorder.release()
         releaseMediaPlayer()
         tts?.stop()

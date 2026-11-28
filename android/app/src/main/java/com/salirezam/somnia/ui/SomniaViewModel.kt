@@ -1,15 +1,26 @@
 package com.salirezam.somnia.ui
 
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.salirezam.somnia.cloud.DriveBackupEngine
+import com.salirezam.somnia.cloud.GoogleAuthManager
+import com.salirezam.somnia.cloud.RemoteCheckResult
 import com.salirezam.somnia.data.SomniaStorage
 import com.salirezam.somnia.local.CillaModelStatus
 import com.salirezam.somnia.local.LocalCillaMiniEngine
 import com.salirezam.somnia.model.CoverEngine
+import com.salirezam.somnia.model.DriveConflictPrompt
+import com.salirezam.somnia.model.DriveRestoreMode
+import com.salirezam.somnia.model.DriveSyncProgress
+import com.salirezam.somnia.model.DriveSyncState
+import com.salirezam.somnia.model.GoogleAccountInfo
 import com.salirezam.somnia.model.IllustrationMotif
 import com.salirezam.somnia.model.Playlist
 import com.salirezam.somnia.model.PlaylistEntry
+import com.salirezam.somnia.model.ShareBundleResult
 import com.salirezam.somnia.model.Story
 import com.salirezam.somnia.model.StoryIllustration
 import com.salirezam.somnia.model.StoryLanguage
@@ -21,14 +32,18 @@ import com.salirezam.somnia.model.buildStoryScenes
 import com.salirezam.somnia.network.CancellationToken
 import com.salirezam.somnia.network.PersianVocalizer
 import com.salirezam.somnia.network.SomniaCloudGenerator
+import com.salirezam.somnia.share.SomniaShareManager
 import com.salirezam.somnia.ui.theme.ThemeMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 enum class SomniaTab {
@@ -78,7 +93,18 @@ data class SomniaUiState(
     val isPlayerSheetOpen: Boolean = false,
     val isAddStoryOpen: Boolean = false,
     val isRecordVoiceOpen: Boolean = false,
-    val isNewPlaylistOpen: Boolean = false
+    val isNewPlaylistOpen: Boolean = false,
+    val signedInAccount: GoogleAccountInfo? = null,
+    val driveBackupEnabled: Boolean = false,
+    val includeApiKeysInBackup: Boolean = false,
+    val hasPendingCloudSync: Boolean = false,
+    val lastDriveSyncAtMs: Long = 0L,
+    val driveSyncState: DriveSyncState = DriveSyncState.IDLE,
+    val driveSyncProgress: DriveSyncProgress? = null,
+    val driveConflictPrompt: DriveConflictPrompt? = null,
+    val isAccountSheetOpen: Boolean = false,
+    val sharingStory: Story? = null,
+    val sharingVoice: VoiceProfile? = null
 ) {
     val activeStory: Story?
         get() = stories.find { it.id == activeStoryId } ?: stories.firstOrNull()
@@ -106,7 +132,36 @@ class SomniaViewModel : ViewModel() {
     private var storage: SomniaStorage? = null
     private val cloudGenerator = SomniaCloudGenerator()
     private var localCillaEngine: LocalCillaMiniEngine? = null
+    private var googleAuthManager: GoogleAuthManager? = null
+    private var driveBackupEngine: DriveBackupEngine? = null
+    private var shareManager: SomniaShareManager? = null
+    private var isNetworkAvailableProvider: () -> Boolean = { true }
+    private var debouncedSyncJob: Job? = null
+    private var isSuppressingAutoSync = false
     private val activeGenerationJobs = java.util.concurrent.ConcurrentHashMap<String, Pair<Job, CancellationToken>>()
+
+    fun attachCloudServices(
+        authManager: GoogleAuthManager,
+        backupEngine: DriveBackupEngine,
+        somniaShareManager: SomniaShareManager,
+        networkAvailableProvider: () -> Boolean
+    ) {
+        googleAuthManager = authManager
+        driveBackupEngine = backupEngine
+        shareManager = somniaShareManager
+        isNetworkAvailableProvider = networkAvailableProvider
+        val account = authManager.getSignedInAccount()
+        _state.update { it.copy(signedInAccount = account) }
+        if (account != null && _state.value.driveBackupEnabled) {
+            if (_state.value.hasPendingCloudSync) {
+                onNetworkAvailable()
+            } else if (networkAvailableProvider()) {
+                checkDriveSyncSilently()
+            }
+        }
+    }
+
+    fun buildGoogleSignInIntent(): Intent? = googleAuthManager?.buildSignInIntent(includeDriveFileScope = true)
 
     fun attachStorage(somniaStorage: SomniaStorage) {
         if (storage != null) return
@@ -150,11 +205,49 @@ class SomniaViewModel : ViewModel() {
         }
     }
 
-    private fun updateAndPersist(transform: (SomniaUiState) -> SomniaUiState) {
+    private fun updateAndPersist(
+        triggerCloudSync: Boolean = true,
+        transform: (SomniaUiState) -> SomniaUiState
+    ) {
         _state.update { current ->
             val updated = transform(current)
             storage?.save(updated)
             updated
+        }
+        if (triggerCloudSync && !isSuppressingAutoSync) {
+            scheduleAutoDriveBackup()
+        }
+    }
+
+    private fun scheduleAutoDriveBackup() {
+        val st = _state.value
+        if (!st.driveBackupEnabled || st.signedInAccount == null) return
+        if (!isNetworkAvailableProvider()) {
+            _state.update { cur ->
+                val next = cur.copy(
+                    hasPendingCloudSync = true,
+                    driveSyncState = DriveSyncState.PENDING_OFFLINE
+                )
+                storage?.save(next)
+                next
+            }
+            return
+        }
+        debouncedSyncJob?.cancel()
+        debouncedSyncJob = viewModelScope.launch {
+            delay(3000L)
+            performDriveBackup(showUserMessage = false)
+        }
+    }
+
+    fun onNetworkAvailable() {
+        val st = _state.value
+        if (st.signedInAccount != null && st.driveBackupEnabled && st.hasPendingCloudSync) {
+            debouncedSyncJob?.cancel()
+            debouncedSyncJob = viewModelScope.launch {
+                delay(1500L)
+                performDriveBackup(showUserMessage = false)
+            }
         }
     }
 
@@ -1367,6 +1460,496 @@ class SomniaViewModel : ViewModel() {
                 playlists = remaining,
                 activePlaylistId = if (current.activePlaylistId == playlistId) null else current.activePlaylistId
             )
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Google Account, Drive Backup/Restore & Family Sharing
+    // -------------------------------------------------------------------------
+
+    fun openAccountSheet(open: Boolean) {
+        _state.update { it.copy(isAccountSheetOpen = open) }
+    }
+
+    fun openShareStory(story: Story?) {
+        _state.update { it.copy(sharingStory = story) }
+    }
+
+    fun openShareVoice(voice: VoiceProfile?) {
+        _state.update { it.copy(sharingVoice = voice) }
+    }
+
+    fun dismissDriveConflict() {
+        _state.update { it.copy(driveConflictPrompt = null) }
+    }
+
+    fun handleGoogleSignInResult(data: Intent?) {
+        val auth = googleAuthManager ?: return
+        val res = auth.handleSignInResult(data)
+        val isFa = _state.value.uiLanguage == StoryLanguage.FA
+        res.onSuccess { account ->
+            _state.update {
+                it.copy(
+                    signedInAccount = account,
+                    lastGenerationMessage = if (isFa) {
+                        "با حساب ${account.email} وارد شدید."
+                    } else {
+                        "Signed in as ${account.email}."
+                    }
+                )
+            }
+            checkDriveSyncSilently()
+        }.onFailure { err ->
+            _state.update {
+                it.copy(
+                    lastGenerationMessage = err.message ?: if (isFa) "ورود به حساب گوگل ناموفق بود." else "Google Sign-In failed."
+                )
+            }
+        }
+    }
+
+    fun signOutGoogle() {
+        val auth = googleAuthManager ?: return
+        debouncedSyncJob?.cancel()
+        viewModelScope.launch {
+            auth.signOut()
+            updateAndPersist(triggerCloudSync = false) {
+                it.copy(
+                    signedInAccount = null,
+                    driveBackupEnabled = false,
+                    hasPendingCloudSync = false,
+                    driveSyncState = DriveSyncState.IDLE,
+                    driveSyncProgress = null,
+                    driveConflictPrompt = null
+                )
+            }
+        }
+    }
+
+    fun setDriveBackupEnabled(enabled: Boolean) {
+        updateAndPersist(triggerCloudSync = false) {
+            it.copy(
+                driveBackupEnabled = enabled,
+                hasPendingCloudSync = if (enabled) it.hasPendingCloudSync else false,
+                driveSyncState = if (enabled) it.driveSyncState else DriveSyncState.IDLE
+            )
+        }
+        if (enabled && _state.value.signedInAccount != null) {
+            checkDriveSyncSilently(backupIfEmpty = true)
+        }
+    }
+
+    fun setIncludeApiKeysInBackup(include: Boolean) {
+        updateAndPersist { it.copy(includeApiKeysInBackup = include) }
+    }
+
+    fun syncToDriveNow() {
+        viewModelScope.launch {
+            performDriveBackup(showUserMessage = true)
+        }
+    }
+
+    fun checkDriveForRestore() {
+        viewModelScope.launch {
+            val auth = googleAuthManager ?: return@launch
+            val engine = driveBackupEngine ?: return@launch
+            val somniaStorage = storage ?: return@launch
+            val isFa = _state.value.uiLanguage == StoryLanguage.FA
+            if (!isNetworkAvailableProvider()) {
+                _state.update {
+                    it.copy(
+                        lastGenerationMessage = if (isFa) "اتصال اینترنت برقرار نیست." else "No internet connection."
+                    )
+                }
+                return@launch
+            }
+            _state.update { it.copy(driveSyncState = DriveSyncState.CHECKING) }
+            val tokenRes = auth.getAccessToken(includeDriveFileScope = true)
+            val token = tokenRes.getOrElse { err ->
+                _state.update {
+                    it.copy(
+                        driveSyncState = DriveSyncState.ERROR,
+                        lastGenerationMessage = err.message
+                    )
+                }
+                return@launch
+            }
+            val rawState = somniaStorage.readRawStateJson().orEmpty()
+            val checkRes = engine.checkRemoteStatus(
+                accessToken = token,
+                filesDir = somniaStorage.filesDir,
+                rawStateJson = rawState,
+                includeApiKeys = _state.value.includeApiKeysInBackup
+            )
+            checkRes.onSuccess { check ->
+                _state.update { it.copy(driveSyncState = DriveSyncState.IDLE) }
+                when (check.status) {
+                    RemoteCheckResult.NO_REMOTE_BACKUP -> {
+                        _state.update {
+                            it.copy(
+                                lastGenerationMessage = if (isFa) "هنوز پشتیبانی در Google Drive ذخیره نشده است." else "No backup found in Google Drive yet."
+                            )
+                        }
+                    }
+                    RemoteCheckResult.IN_SYNC -> {
+                        _state.update {
+                            it.copy(
+                                lastGenerationMessage = if (isFa) "همه داده‌ها با Google Drive همگام هستند." else "Everything is already in sync with Google Drive."
+                            )
+                        }
+                    }
+                    RemoteCheckResult.DIFFERS -> {
+                        _state.update { it.copy(driveConflictPrompt = check.conflictPrompt) }
+                    }
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        driveSyncState = DriveSyncState.ERROR,
+                        lastGenerationMessage = err.message
+                    )
+                }
+            }
+        }
+    }
+
+    private fun checkDriveSyncSilently(backupIfEmpty: Boolean = false) {
+        viewModelScope.launch {
+            val auth = googleAuthManager ?: return@launch
+            val engine = driveBackupEngine ?: return@launch
+            val somniaStorage = storage ?: return@launch
+            if (!isNetworkAvailableProvider()) {
+                if (backupIfEmpty) {
+                    updateAndPersist(triggerCloudSync = false) {
+                        it.copy(hasPendingCloudSync = true, driveSyncState = DriveSyncState.PENDING_OFFLINE)
+                    }
+                }
+                return@launch
+            }
+            _state.update { it.copy(driveSyncState = DriveSyncState.CHECKING) }
+            val token = auth.getAccessToken(includeDriveFileScope = true).getOrNull()
+            if (token == null) {
+                _state.update { it.copy(driveSyncState = DriveSyncState.IDLE) }
+                return@launch
+            }
+            val rawState = somniaStorage.readRawStateJson().orEmpty()
+            val checkRes = engine.checkRemoteStatus(
+                accessToken = token,
+                filesDir = somniaStorage.filesDir,
+                rawStateJson = rawState,
+                includeApiKeys = _state.value.includeApiKeysInBackup
+            )
+            checkRes.onSuccess { check ->
+                _state.update { it.copy(driveSyncState = DriveSyncState.IDLE) }
+                when (check.status) {
+                    RemoteCheckResult.IN_SYNC -> {
+                        // Everything is in sync: do not show any prompt
+                        updateAndPersist(triggerCloudSync = false) {
+                            it.copy(hasPendingCloudSync = false)
+                        }
+                    }
+                    RemoteCheckResult.DIFFERS -> {
+                        _state.update { it.copy(driveConflictPrompt = check.conflictPrompt) }
+                    }
+                    RemoteCheckResult.NO_REMOTE_BACKUP -> {
+                        if (backupIfEmpty || _state.value.driveBackupEnabled) {
+                            performDriveBackup(showUserMessage = false)
+                        }
+                    }
+                }
+            }.onFailure {
+                _state.update { it.copy(driveSyncState = DriveSyncState.IDLE) }
+            }
+        }
+    }
+
+    private suspend fun performDriveBackup(showUserMessage: Boolean) {
+        val auth = googleAuthManager ?: return
+        val engine = driveBackupEngine ?: return
+        val somniaStorage = storage ?: return
+        val isFa = _state.value.uiLanguage == StoryLanguage.FA
+
+        if (!isNetworkAvailableProvider()) {
+            updateAndPersist(triggerCloudSync = false) {
+                it.copy(
+                    hasPendingCloudSync = true,
+                    driveSyncState = DriveSyncState.PENDING_OFFLINE,
+                    lastGenerationMessage = if (showUserMessage) {
+                        if (isFa) "اینترنت در دسترس نیست؛ تغییرات پس از اتصال خودکار همگام می‌شوند."
+                        else "Offline — changes are saved locally and will sync automatically when online."
+                    } else it.lastGenerationMessage
+                )
+            }
+            return
+        }
+
+        _state.update {
+            it.copy(
+                driveSyncState = DriveSyncState.SYNCING,
+                driveSyncProgress = DriveSyncProgress(0, 1, if (isFa) "آماده‌سازی..." else "Preparing...")
+            )
+        }
+        val tokenRes = auth.getAccessToken(includeDriveFileScope = true)
+        val token = tokenRes.getOrElse { err ->
+            updateAndPersist(triggerCloudSync = false) {
+                it.copy(
+                    hasPendingCloudSync = true,
+                    driveSyncState = DriveSyncState.ERROR,
+                    driveSyncProgress = null,
+                    lastGenerationMessage = if (showUserMessage) err.message else it.lastGenerationMessage
+                )
+            }
+            return
+        }
+
+        somniaStorage.save(_state.value)
+        val rawState = somniaStorage.readRawStateJson().orEmpty()
+        val result = engine.backupToDrive(
+            accessToken = token,
+            filesDir = somniaStorage.filesDir,
+            rawStateJson = rawState,
+            includeApiKeys = _state.value.includeApiKeysInBackup,
+            onProgress = { prog ->
+                _state.update { it.copy(driveSyncProgress = prog) }
+            }
+        )
+        result.onSuccess {
+            val now = System.currentTimeMillis()
+            updateAndPersist(triggerCloudSync = false) {
+                it.copy(
+                    hasPendingCloudSync = false,
+                    lastDriveSyncAtMs = now,
+                    driveSyncState = DriveSyncState.IDLE,
+                    driveSyncProgress = null,
+                    lastGenerationMessage = if (showUserMessage) {
+                        if (isFa) "پشتیبان‌گیری در Google Drive با موفقیت انجام شد."
+                        else "Google Drive backup complete."
+                    } else it.lastGenerationMessage
+                )
+            }
+        }.onFailure { err ->
+            val offlineLike = !isNetworkAvailableProvider()
+            updateAndPersist(triggerCloudSync = false) {
+                it.copy(
+                    hasPendingCloudSync = true,
+                    driveSyncState = if (offlineLike) DriveSyncState.PENDING_OFFLINE else DriveSyncState.ERROR,
+                    driveSyncProgress = null,
+                    lastGenerationMessage = if (showUserMessage) {
+                        err.message ?: if (isFa) "خطا در پشتیبان‌گیری Drive" else "Drive backup failed"
+                    } else it.lastGenerationMessage
+                )
+            }
+        }
+    }
+
+    fun resolveDriveConflict(mode: DriveRestoreMode) {
+        val auth = googleAuthManager ?: return
+        val engine = driveBackupEngine ?: return
+        val somniaStorage = storage ?: return
+        val isFa = _state.value.uiLanguage == StoryLanguage.FA
+        _state.update {
+            it.copy(
+                driveConflictPrompt = null,
+                driveSyncState = DriveSyncState.RESTORING,
+                driveSyncProgress = DriveSyncProgress(0, 1, if (isFa) "دریافت از Drive..." else "Restoring...")
+            )
+        }
+        viewModelScope.launch {
+            val tokenRes = auth.getAccessToken(includeDriveFileScope = true)
+            val token = tokenRes.getOrElse { err ->
+                _state.update {
+                    it.copy(
+                        driveSyncState = DriveSyncState.ERROR,
+                        driveSyncProgress = null,
+                        lastGenerationMessage = err.message
+                    )
+                }
+                return@launch
+            }
+            val localRaw = somniaStorage.readRawStateJson()
+            val res = engine.restoreFromDrive(
+                accessToken = token,
+                filesDir = somniaStorage.filesDir,
+                localStateJson = localRaw,
+                mode = mode,
+                onProgress = { prog ->
+                    _state.update { it.copy(driveSyncProgress = prog) }
+                }
+            )
+            res.onSuccess { restored ->
+                isSuppressingAutoSync = true
+                try {
+                    somniaStorage.writeRawStateJson(restored.mergedStateJson)
+                    val reloaded = somniaStorage.loadOrNull()
+                    if (reloaded != null) {
+                        val account = _state.value.signedInAccount
+                        val backupOn = _state.value.driveBackupEnabled
+                        val mergedUi = reloaded.copy(
+                            signedInAccount = account,
+                            driveBackupEnabled = backupOn,
+                            hasPendingCloudSync = (mode == DriveRestoreMode.MERGE),
+                            lastDriveSyncAtMs = System.currentTimeMillis(),
+                            driveSyncState = DriveSyncState.IDLE,
+                            driveSyncProgress = null,
+                            cillaModelStatus = localCillaEngine?.inspectStatus() ?: reloaded.cillaModelStatus,
+                            lastGenerationMessage = if (isFa) {
+                                if (mode == DriveRestoreMode.MERGE) "داده‌های Google Drive با گوشی ادغام شد."
+                                else "داده‌های گوشی با پشتیبان Google Drive جایگزین شد."
+                            } else {
+                                if (mode == DriveRestoreMode.MERGE) "Merged Google Drive backup with local data."
+                                else "Restored local data from Google Drive."
+                            }
+                        )
+                        _state.value = mergedUi
+                        somniaStorage.save(mergedUi)
+                    }
+                } finally {
+                    isSuppressingAutoSync = false
+                }
+                if (mode == DriveRestoreMode.MERGE && _state.value.driveBackupEnabled) {
+                    scheduleAutoDriveBackup()
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        driveSyncState = DriveSyncState.ERROR,
+                        driveSyncProgress = null,
+                        lastGenerationMessage = err.message ?: if (isFa) "بازیابی از Drive ناموفق بود." else "Drive restore failed."
+                    )
+                }
+            }
+        }
+    }
+
+    fun exportVoiceForShare(
+        voice: VoiceProfile,
+        onReady: (ShareBundleResult) -> Unit
+    ) {
+        val mgr = shareManager ?: return
+        val somniaStorage = storage ?: return
+        val isFa = _state.value.uiLanguage == StoryLanguage.FA
+        _state.update { it.copy(sharingVoice = null) }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching { mgr.exportVoiceBundle(voice, somniaStorage.sharedCacheDir) }
+            }
+            res.onSuccess { onReady(it) }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        lastGenerationMessage = err.message ?: if (isFa) "خطا در آماده‌سازی فایل صدا" else "Failed to export voice bundle"
+                    )
+                }
+            }
+        }
+    }
+
+    fun exportStoryForShare(
+        story: Story,
+        chosenVoices: List<VoiceProfile>,
+        onReady: (ShareBundleResult) -> Unit
+    ) {
+        val mgr = shareManager ?: return
+        val somniaStorage = storage ?: return
+        val isFa = _state.value.uiLanguage == StoryLanguage.FA
+        _state.update { it.copy(sharingStory = null) }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching { mgr.exportStoryBundle(story, chosenVoices, somniaStorage.sharedCacheDir) }
+            }
+            res.onSuccess { onReady(it) }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        lastGenerationMessage = err.message ?: if (isFa) "خطا در آماده‌سازی فایل قصه" else "Failed to export story bundle"
+                    )
+                }
+            }
+        }
+    }
+
+    fun shareBundleViaDriveLink(
+        bundleResult: ShareBundleResult,
+        onShareLinkReady: (String) -> Unit
+    ) {
+        val auth = googleAuthManager ?: return
+        val engine = driveBackupEngine ?: return
+        val isFa = _state.value.uiLanguage == StoryLanguage.FA
+        if (_state.value.signedInAccount == null) {
+            _state.update {
+                it.copy(
+                    isAccountSheetOpen = true,
+                    lastGenerationMessage = if (isFa) "برای ارسال لینک Google Drive ابتدا وارد حساب گوگل شوید." else "Sign in with Google first to share via Drive link."
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    driveSyncState = DriveSyncState.SYNCING,
+                    lastGenerationMessage = if (isFa) "در حال بارگذاری فایل در Google Drive..." else "Uploading bundle to Google Drive..."
+                )
+            }
+            val tokenRes = auth.getAccessToken(includeDriveFileScope = true)
+            val token = tokenRes.getOrElse { err ->
+                _state.update { it.copy(driveSyncState = DriveSyncState.IDLE, lastGenerationMessage = err.message) }
+                return@launch
+            }
+            val linkRes = engine.uploadShareableBundle(token, bundleResult.file)
+            linkRes.onSuccess { url ->
+                _state.update { it.copy(driveSyncState = DriveSyncState.IDLE, lastGenerationMessage = null) }
+                onShareLinkReady(url)
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        driveSyncState = DriveSyncState.IDLE,
+                        lastGenerationMessage = err.message ?: if (isFa) "خطا در بارگذاری لینک Drive" else "Drive link upload failed"
+                    )
+                }
+            }
+        }
+    }
+
+    fun importSharedBundleFromUri(context: Context, uri: Uri) {
+        val mgr = shareManager ?: return
+        val somniaStorage = storage ?: return
+        val isFa = _state.value.uiLanguage == StoryLanguage.FA
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    mgr.importBundleFromUri(
+                        context = context,
+                        uri = uri,
+                        targetFilesDir = somniaStorage.filesDir,
+                        existingVoiceIds = _state.value.voices.map { it.id }.toSet(),
+                        existingStoryIds = _state.value.stories.map { it.id }.toSet()
+                    )
+                }
+            }
+            res.onSuccess { imported ->
+                updateAndPersist { current ->
+                    val mergedVoices = current.voices + imported.importedVoices.filter { nv ->
+                        current.voices.none { it.id == nv.id }
+                    }
+                    val mergedStories = if (imported.importedStory != null) {
+                        listOf(imported.importedStory) + current.stories
+                    } else {
+                        current.stories
+                    }
+                    current.copy(
+                        voices = mergedVoices,
+                        stories = mergedStories,
+                        activeStoryId = imported.importedStory?.id ?: current.activeStoryId,
+                        isAccountSheetOpen = false,
+                        lastGenerationMessage = if (isFa) imported.summaryFa else imported.summaryEn
+                    )
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        lastGenerationMessage = err.message ?: if (isFa) "فایل انتخاب‌شده معتبر نیست." else "Invalid shared Somnia file."
+                    )
+                }
+            }
         }
     }
 }

@@ -1,6 +1,7 @@
 package com.salirezam.somnia.ui
 
 import android.Manifest
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -51,6 +52,8 @@ import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Forward10
@@ -61,12 +64,14 @@ import androidx.compose.material.icons.outlined.MicNone
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Replay10
 import androidx.compose.material.icons.outlined.Replay5
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.VolumeUp
@@ -107,6 +112,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.SpanStyle
@@ -135,6 +141,7 @@ import com.salirezam.somnia.model.seekFractionForScene
 import com.salirezam.somnia.model.syncSceneAndProgress
 import com.salirezam.somnia.model.toLocalizedDigits
 import com.salirezam.somnia.network.SomniaCloudGenerator
+import com.salirezam.somnia.share.SomniaShareManager
 import com.salirezam.somnia.ui.theme.LocalSomniaColors
 import com.salirezam.somnia.ui.theme.SomniaTheme
 import com.salirezam.somnia.ui.theme.ThemeMode
@@ -155,9 +162,24 @@ fun SomniaApp(
         isRtl = isRtl
     ) {
         val colors = LocalSomniaColors.current
+        val context = LocalContext.current
         val activeStory = state.activeStory
         val activeVoice = state.voiceById(state.activeVoiceId)
         var isFullScreenStorybookOpen by remember { mutableStateOf(false) }
+
+        val googleSignInLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.StartActivityForResult()
+        ) { result ->
+            viewModel.handleGoogleSignInResult(result.data)
+        }
+
+        val importBundleLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.OpenDocument()
+        ) { uri ->
+            if (uri != null) {
+                viewModel.importSharedBundleFromUri(context, uri)
+            }
+        }
 
         if (isFullScreenStorybookOpen && activeStory != null) {
             BackHandler { isFullScreenStorybookOpen = false }
@@ -211,6 +233,9 @@ fun SomniaApp(
                     currentTab = state.currentTab,
                     uiLanguage = state.uiLanguage,
                     themeMode = state.themeMode,
+                    isSignedIn = state.signedInAccount != null,
+                    hasPendingCloudSync = state.hasPendingCloudSync,
+                    onOpenAccountSheet = { viewModel.openAccountSheet(true) },
                     onToggleLanguage = viewModel::toggleLanguage,
                     onCycleTheme = viewModel::cycleThemeMode
                 )
@@ -335,6 +360,7 @@ fun SomniaApp(
                         uiLanguage = state.uiLanguage,
                         resolveVoiceName = { id -> state.voiceById(id).displayName(state.uiLanguage) },
                         onStoryClick = { story -> viewModel.playStory(story) },
+                        onShareStory = viewModel::openShareStory,
                         onEditStory = viewModel::openEditStory,
                         onDeleteStory = viewModel::deleteStory,
                         onCancelGeneration = viewModel::cancelStoryGeneration,
@@ -370,6 +396,7 @@ fun SomniaApp(
                             voiceRecorder?.togglePreview(path, onStateChanged)
                         },
                         onEditVoice = viewModel::openEditVoice,
+                        onShareVoice = viewModel::openShareVoice,
                         onDeleteVoice = viewModel::deleteVoiceProfile,
                         onRecordNewVoice = { viewModel.openRecordVoice(true) }
                     )
@@ -565,6 +592,113 @@ fun SomniaApp(
                 )
             }
         }
+
+        if (state.isAccountSheetOpen) {
+            ModalBottomSheet(
+                onDismissRequest = { viewModel.openAccountSheet(false) },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = colors.surface,
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+            ) {
+                AccountAndBackupSheetContent(
+                    uiLanguage = state.uiLanguage,
+                    account = state.signedInAccount,
+                    driveBackupEnabled = state.driveBackupEnabled,
+                    includeApiKeysInBackup = state.includeApiKeysInBackup,
+                    hasPendingCloudSync = state.hasPendingCloudSync,
+                    lastDriveSyncAtMs = state.lastDriveSyncAtMs,
+                    syncState = state.driveSyncState,
+                    syncProgress = state.driveSyncProgress,
+                    onSignInClick = {
+                        viewModel.buildGoogleSignInIntent()?.let { intent ->
+                            googleSignInLauncher.launch(intent)
+                        }
+                    },
+                    onSignOutClick = viewModel::signOutGoogle,
+                    onToggleDriveBackup = viewModel::setDriveBackupEnabled,
+                    onToggleIncludeApiKeys = viewModel::setIncludeApiKeysInBackup,
+                    onSyncNowClick = viewModel::syncToDriveNow,
+                    onCheckRestoreClick = viewModel::checkDriveForRestore,
+                    onImportBundleClick = {
+                        importBundleLauncher.launch(arrayOf("*/*"))
+                    },
+                    onClose = { viewModel.openAccountSheet(false) }
+                )
+            }
+        }
+
+        state.driveConflictPrompt?.let { prompt ->
+            DriveConflictResolutionDialog(
+                prompt = prompt,
+                uiLanguage = state.uiLanguage,
+                onChooseMode = viewModel::resolveDriveConflict,
+                onDismiss = viewModel::dismissDriveConflict
+            )
+        }
+
+        state.sharingStory?.let { storyToShare ->
+            ShareStoryDialog(
+                story = storyToShare,
+                allVoices = state.voices,
+                isSignedIn = state.signedInAccount != null,
+                uiLanguage = state.uiLanguage,
+                onShareAsFile = { chosenVoices ->
+                    viewModel.exportStoryForShare(storyToShare, chosenVoices) { bundleResult ->
+                        runCatching {
+                            val shareIntent = SomniaShareManager.createShareIntent(context, bundleResult, state.uiLanguage)
+                            context.startActivity(Intent.createChooser(shareIntent, storyToShare.title))
+                        }
+                    }
+                },
+                onShareViaDriveLink = { chosenVoices ->
+                    viewModel.exportStoryForShare(storyToShare, chosenVoices) { bundleResult ->
+                        viewModel.shareBundleViaDriveLink(bundleResult) { url ->
+                            runCatching {
+                                val textIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, storyToShare.title)
+                                    putExtra(Intent.EXTRA_TEXT, "${storyToShare.title}\n$url")
+                                }
+                                context.startActivity(Intent.createChooser(textIntent, storyToShare.title))
+                            }
+                        }
+                    }
+                },
+                onDismiss = { viewModel.openShareStory(null) }
+            )
+        }
+
+        state.sharingVoice?.let { voiceToShare ->
+            ShareVoiceDialog(
+                voice = voiceToShare,
+                isSignedIn = state.signedInAccount != null,
+                uiLanguage = state.uiLanguage,
+                onShareAsFile = {
+                    viewModel.exportVoiceForShare(voiceToShare) { bundleResult ->
+                        runCatching {
+                            val shareIntent = SomniaShareManager.createShareIntent(context, bundleResult, state.uiLanguage)
+                            context.startActivity(Intent.createChooser(shareIntent, voiceToShare.displayName(state.uiLanguage)))
+                        }
+                    }
+                },
+                onShareViaDriveLink = {
+                    viewModel.exportVoiceForShare(voiceToShare) { bundleResult ->
+                        viewModel.shareBundleViaDriveLink(bundleResult) { url ->
+                            runCatching {
+                                val vName = voiceToShare.displayName(state.uiLanguage)
+                                val textIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, vName)
+                                    putExtra(Intent.EXTRA_TEXT, "$vName\n$url")
+                                }
+                                context.startActivity(Intent.createChooser(textIntent, vName))
+                            }
+                        }
+                    }
+                },
+                onDismiss = { viewModel.openShareVoice(null) }
+            )
+        }
     }
 }
 
@@ -573,6 +707,9 @@ private fun SomniaHeader(
     currentTab: SomniaTab,
     uiLanguage: StoryLanguage,
     themeMode: ThemeMode,
+    isSignedIn: Boolean = false,
+    hasPendingCloudSync: Boolean = false,
+    onOpenAccountSheet: () -> Unit = {},
     onToggleLanguage: () -> Unit,
     onCycleTheme: () -> Unit
 ) {
@@ -607,7 +744,33 @@ private fun SomniaHeader(
                 style = MaterialTheme.typography.headlineMedium,
                 color = colors.textPrimary
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .border(
+                            1.dp,
+                            if (isSignedIn) colors.accent else colors.divider,
+                            CircleShape
+                        )
+                        .clickable(onClick = onOpenAccountSheet),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = when {
+                            isSignedIn && hasPendingCloudSync -> Icons.Outlined.CloudOff
+                            isSignedIn -> Icons.Outlined.CloudDone
+                            else -> Icons.Outlined.Person
+                        },
+                        contentDescription = if (isFa) "حساب گوگل و پشتیبان‌گیری" else "Account & Backup",
+                        tint = if (isSignedIn) colors.accent else colors.textSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
                 QuietPillButton(text = themeLabel, onClick = onCycleTheme)
                 QuietPillButton(text = langLabel, onClick = onToggleLanguage)
             }
@@ -629,6 +792,7 @@ private fun StoriesScreen(
     uiLanguage: StoryLanguage,
     resolveVoiceName: (String) -> String,
     onStoryClick: (Story) -> Unit,
+    onShareStory: (Story) -> Unit = {},
     onEditStory: (Story) -> Unit,
     onDeleteStory: (String) -> Unit,
     onCancelGeneration: (String) -> Unit = {},
@@ -718,6 +882,17 @@ private fun StoriesScreen(
                                 onClick = { onCancelGeneration(story.id) }
                             )
                         } else {
+                            IconButton(
+                                onClick = { onShareStory(story) },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Share,
+                                    contentDescription = if (isFa) "اشتراک‌گذاری" else "Share",
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                             QuietPillButton(
                                 text = if (isFa) "ویرایش" else "Edit",
                                 onClick = { onEditStory(story) }
@@ -947,6 +1122,7 @@ private fun VoicesScreen(
     onDownloadCillaModelBundle: (String, (Boolean, String) -> Unit) -> Unit = { _, _ -> },
     onToggleSample: (String, (Boolean) -> Unit) -> Unit,
     onEditVoice: (VoiceProfile) -> Unit,
+    onShareVoice: (VoiceProfile) -> Unit = {},
     onDeleteVoice: (String) -> Unit,
     onRecordNewVoice: () -> Unit
 ) {
@@ -1011,6 +1187,17 @@ private fun VoicesScreen(
                                         playingVoiceId = if (active) voice.id else null
                                     }
                                 }
+                            )
+                        }
+                        IconButton(
+                            onClick = { onShareVoice(voice) },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Share,
+                                contentDescription = if (isFa) "اشتراک‌گذاری صدا" else "Share voice",
+                                tint = colors.accent,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                         QuietPillButton(

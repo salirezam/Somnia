@@ -12,8 +12,8 @@ android {
         applicationId = "com.salirezam.somnia"
         minSdk = 26
         targetSdk = 35
-        versionCode = 31
-        versionName = "0.1.30"
+        versionCode = 32
+        versionName = "0.2.0"
     }
 
     val enableAbiSplits = project.findProperty("enableAbiSplits")?.toString()?.toBoolean() ?: false
@@ -91,6 +91,8 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.graphics:graphics-path:1.0.1")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
+    implementation("com.google.android.gms:play-services-auth:21.2.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

@@ -26,12 +26,27 @@ import org.json.JSONObject
 import java.io.File
 
 class SomniaStorage(private val context: Context) {
+    val filesDir: File get() = context.filesDir
     private val stateFile = File(context.filesDir, "somnia_state.json")
     val voicesDir = File(context.filesDir, "voices").apply { mkdirs() }
     val audioDir = File(context.filesDir, "audio").apply { mkdirs() }
     val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
+    val sharedCacheDir = File(context.cacheDir, "shared").apply { mkdirs() }
     val cillaModelsDir = File(context.filesDir, "models/cilla_mini").apply { mkdirs() }
     val cillaVoiceCacheDir = File(cillaModelsDir, "voice_cache").apply { mkdirs() }
+
+    fun readRawStateJson(): String? =
+        if (stateFile.exists()) runCatching { stateFile.readText(Charsets.UTF_8) }.getOrNull() else null
+
+    fun writeRawStateJson(json: String) {
+        try {
+            val tmpFile = File(context.filesDir, "somnia_state.json.tmp")
+            tmpFile.writeText(json, Charsets.UTF_8)
+            tmpFile.copyTo(stateFile, overwrite = true)
+            tmpFile.delete()
+        } catch (_: Exception) {
+        }
+    }
 
     /**
      * If the developer bundled exported Cilla-Mini ONNX files under assets/cilla_mini/,
@@ -154,6 +169,10 @@ class SomniaStorage(private val context: Context) {
             val cillaBundleUrl = root.optString("cillaModelBundleUrl", "")
             val cfAccountId = root.optString("cloudflareAccountId", "")
             val cfApiToken = root.optString("cloudflareApiToken", "")
+            val driveBackupEnabled = root.optBoolean("driveBackupEnabled", false)
+            val includeApiKeysInBackup = root.optBoolean("includeApiKeysInBackup", false)
+            val hasPendingCloudSync = root.optBoolean("hasPendingCloudSync", false)
+            val lastDriveSyncAtMs = root.optLong("lastDriveSyncAtMs", 0L)
 
             val defaultState = SomniaUiState()
             defaultState.copy(
@@ -171,7 +190,11 @@ class SomniaStorage(private val context: Context) {
                 raaviTimeoutSeconds = raaviTimeout,
                 cillaModelBundleUrl = cillaBundleUrl,
                 cloudflareAccountId = cfAccountId,
-                cloudflareApiToken = cfApiToken
+                cloudflareApiToken = cfApiToken,
+                driveBackupEnabled = driveBackupEnabled,
+                includeApiKeysInBackup = includeApiKeysInBackup,
+                hasPendingCloudSync = hasPendingCloudSync,
+                lastDriveSyncAtMs = lastDriveSyncAtMs
             )
         } catch (_: Exception) {
             null
@@ -193,6 +216,10 @@ class SomniaStorage(private val context: Context) {
                 put("cillaModelBundleUrl", state.cillaModelBundleUrl)
                 put("cloudflareAccountId", state.cloudflareAccountId)
                 put("cloudflareApiToken", state.cloudflareApiToken)
+                put("driveBackupEnabled", state.driveBackupEnabled)
+                put("includeApiKeysInBackup", state.includeApiKeysInBackup)
+                put("hasPendingCloudSync", state.hasPendingCloudSync)
+                put("lastDriveSyncAtMs", state.lastDriveSyncAtMs)
                 put("voices", encodeVoices(state.voices))
                 put("stories", encodeStories(state.stories))
                 put("playlists", encodePlaylists(state.playlists))
