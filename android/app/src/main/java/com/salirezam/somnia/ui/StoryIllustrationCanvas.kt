@@ -32,10 +32,20 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 internal object CoverBitmapCache {
-    // Holds up to 24 decoded scene/thumbnail ImageBitmaps to prevent main-thread decode & GC spikes
-    private val cache = object : LruCache<String, ImageBitmap>(24) {}
+    // Holds up to 48 decoded scene/thumbnail ImageBitmaps so 16-scene stories stay warm in RAM
+    private val cache = object : LruCache<String, ImageBitmap>(48) {}
 
     fun get(path: String, maxDimPx: Int): ImageBitmap? = cache.get("$path@$maxDimPx")
+
+    fun getBestCached(path: String, maxDimPx: Int): ImageBitmap? {
+        cache.get("$path@$maxDimPx")?.let { return it }
+        val prefix = "$path@"
+        val snapshot = cache.snapshot()
+        return snapshot.entries
+            .filter { it.key.startsWith(prefix) }
+            .maxByOrNull { it.key.removePrefix(prefix).toIntOrNull() ?: 0 }
+            ?.value
+    }
 
     suspend fun loadOrGet(path: String, maxDimPx: Int): ImageBitmap? {
         val key = "$path@$maxDimPx"
@@ -78,7 +88,7 @@ fun StoryIllustrationArtwork(
     modifier: Modifier = Modifier
 ) {
     val targetPx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(96) }
-    val cachedImmediate = if (localImagePath != null) CoverBitmapCache.get(localImagePath, targetPx) else null
+    val cachedImmediate = if (localImagePath != null) CoverBitmapCache.getBestCached(localImagePath, targetPx) else null
     val bitmap by produceState<ImageBitmap?>(
         initialValue = cachedImmediate,
         key1 = localImagePath,

@@ -405,7 +405,7 @@ class SomniaViewModel : ViewModel() {
     fun seekToFraction(fraction: Float) {
         _state.update { current ->
             val totalSeconds = current.effectiveTotalSeconds
-            val next = (totalSeconds * fraction).toInt().coerceIn(0, totalSeconds)
+            val next = kotlin.math.round(totalSeconds * fraction).toInt().coerceIn(0, totalSeconds)
             current.copy(
                 elapsedSeconds = next,
                 userSeekTargetSeconds = next

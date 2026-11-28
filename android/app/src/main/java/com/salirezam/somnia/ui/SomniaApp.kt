@@ -1801,7 +1801,7 @@ private fun NowPlayingSheet(
             }
             Crossfade(
                 targetState = currentScene,
-                animationSpec = tween(durationMillis = 700),
+                animationSpec = tween(durationMillis = 240),
                 label = "SceneCoverCrossfade"
             ) { sceneToShow ->
                 StoryIllustrationArtwork(
@@ -1841,7 +1841,7 @@ private fun NowPlayingSheet(
                                     shape = RoundedCornerShape(12.dp)
                                 )
                                 .clickable {
-                                    val targetFrac = story.seekFractionForScene(scene.index, activeAudioPath)
+                                    val targetFrac = story.seekFractionForScene(scene.index, activeAudioPath, totalSeconds)
                                     onSeekFraction(targetFrac)
                                 }
                         ) {
@@ -4947,7 +4947,7 @@ private fun FullScreenStorybookDialog(
                     val settled = pagerState.settledPage.coerceIn(0, scenesList.lastIndex)
                     if (settled != lastSyncedSceneIdx && !pagerState.isScrollInProgress) {
                         lastSyncedSceneIdx = settled
-                        val targetFrac = story.seekFractionForScene(settled, activeAudioPath)
+                        val targetFrac = story.seekFractionForScene(settled, activeAudioPath, safeTotal)
                         onSeekFraction(targetFrac)
                     }
                 }

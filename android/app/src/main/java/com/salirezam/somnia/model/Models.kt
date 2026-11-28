@@ -462,19 +462,36 @@ fun Story.syncSceneAndProgress(
     return Pair(scene, localProg)
 }
 
-fun Story.seekFractionForScene(sceneIndex: Int, audioPath: String?): Float {
+fun Story.seekFractionForScene(
+    sceneIndex: Int,
+    audioPath: String?,
+    totalSeconds: Int = 0
+): Float {
     if (scenes.isEmpty()) return 0f
     val safeIdx = sceneIndex.coerceIn(0, scenes.lastIndex)
+    if (safeIdx == 0) return 0f
     val syncMap = AudioSyncCache.load(audioPath)
     if (syncMap != null && syncMap.totalMs > 0L) {
         val ranges = normalizedSceneCharRanges()
         val totalRangeChars = ranges.lastOrNull()?.second?.coerceAtLeast(1) ?: 1
         val sceneStartChar = ranges[safeIdx].first
-        val scaledChar = (sceneStartChar.toFloat() * (syncMap.totalChars.toFloat() / totalRangeChars.toFloat())).toInt()
-        val targetMs = syncMap.msForCharOffset(scaledChar)
-        return (targetMs.toFloat() / syncMap.totalMs.toFloat()).coerceIn(0f, 0.99f)
+        val sceneEndChar = ranges[safeIdx].second
+        val startMs = syncMap.msForCharOffset(
+            (sceneStartChar.toFloat() * (syncMap.totalChars.toFloat() / totalRangeChars.toFloat())).toInt()
+        )
+        val endMs = syncMap.msForCharOffset(
+            (sceneEndChar.toFloat() * (syncMap.totalChars.toFloat() / totalRangeChars.toFloat())).toInt()
+        )
+        // Round up to the next whole second inside the target scene so integer elapsedSeconds
+        // immediately resolves to this exact scene on frame 0 instead of lingering in the previous scene.
+        val ceilStartMs = (((startMs + 999L) / 1000L) * 1000L).coerceAtMost(endMs)
+        val safeTargetMs = maxOf(startMs, ceilStartMs)
+        return (safeTargetMs.toFloat() / syncMap.totalMs.toFloat()).coerceIn(0f, 0.995f)
     }
-    return (sceneFractionRange(safeIdx).first + 0.002f).coerceIn(0f, 0.99f)
+    val (startFrac, endFrac) = sceneFractionRange(safeIdx)
+    val oneSecFrac = if (totalSeconds > 0) (1.05f / totalSeconds.toFloat()) else 0.005f
+    val nudged = (startFrac + oneSecFrac).coerceAtMost((startFrac + endFrac) * 0.5f)
+    return nudged.coerceIn(0f, 0.995f)
 }
 
 fun Int.toLocalizedDigits(lang: StoryLanguage): String {
