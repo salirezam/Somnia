@@ -71,6 +71,7 @@ data class SomniaUiState(
     val activePlaylistIndex: Int = 0,
     val isPlaying: Boolean = false,
     val elapsedSeconds: Int = 0,
+    val elapsedMs: Long = 0L,
     val playbackDurationSeconds: Int = 0,
     val userSeekTargetSeconds: Int? = null,
     val sleepTimerMinutes: Int? = 20,
@@ -289,6 +290,7 @@ class SomniaViewModel : ViewModel() {
                 activePlaylistIndex = playlistIndex,
                 isPlaying = true,
                 elapsedSeconds = if (isSameStory) current.elapsedSeconds else 0,
+                elapsedMs = if (isSameStory) current.elapsedMs else 0L,
                 playbackDurationSeconds = if (isSameStory) current.playbackDurationSeconds else 0,
                 userSeekTargetSeconds = null,
                 isPlayerSheetOpen = openSheet
@@ -331,7 +333,7 @@ class SomniaViewModel : ViewModel() {
                 return
             }
         }
-        _state.update { it.copy(isPlaying = false, elapsedSeconds = 0) }
+        _state.update { it.copy(isPlaying = false, elapsedSeconds = 0, elapsedMs = 0L) }
     }
 
     fun togglePlayPause() {
@@ -357,6 +359,24 @@ class SomniaViewModel : ViewModel() {
         _state.update { it.copy(userSeekTargetSeconds = null) }
     }
 
+    fun updatePlaybackPositionMs(currentPositionMs: Long, totalDurationMs: Long) {
+        _state.update { current ->
+            if (!current.isPlaying) return@update current
+            val nextTotalSec = if (totalDurationMs > 0L) {
+                (totalDurationMs / 1000L).toInt().coerceAtLeast(1)
+            } else {
+                current.effectiveTotalSeconds
+            }
+            val safeMs = currentPositionMs.coerceIn(0L, nextTotalSec.toLong() * 1000L)
+            val safeSec = (safeMs / 1000L).toInt().coerceIn(0, nextTotalSec)
+            current.copy(
+                elapsedMs = safeMs,
+                elapsedSeconds = safeSec,
+                playbackDurationSeconds = if (totalDurationMs > 0L) nextTotalSec else current.playbackDurationSeconds
+            )
+        }
+    }
+
     fun tickPlaybackSecond(currentPositionSec: Int? = null, totalDurationSec: Int? = null) {
         _state.update { current ->
             if (!current.isPlaying) return@update current
@@ -367,6 +387,11 @@ class SomniaViewModel : ViewModel() {
             }
             val nextElapsed = currentPositionSec?.coerceIn(0, nextTotal)
                 ?: (current.elapsedSeconds + 1).coerceAtMost(nextTotal)
+            val nextElapsedMs = if (currentPositionSec != null) {
+                if (current.elapsedMs / 1000L == nextElapsed.toLong()) current.elapsedMs else nextElapsed.toLong() * 1000L
+            } else {
+                nextElapsed.toLong() * 1000L
+            }
 
             val rem = current.sleepTimerRemainingSeconds
             if (rem != null) {
@@ -374,18 +399,21 @@ class SomniaViewModel : ViewModel() {
                     return@update current.copy(
                         isPlaying = false,
                         elapsedSeconds = nextElapsed,
+                        elapsedMs = nextElapsedMs,
                         playbackDurationSeconds = if (totalDurationSec != null && totalDurationSec > 0) totalDurationSec else current.playbackDurationSeconds,
                         sleepTimerRemainingSeconds = 0
                     )
                 }
                 return@update current.copy(
                     elapsedSeconds = nextElapsed,
+                    elapsedMs = nextElapsedMs,
                     playbackDurationSeconds = if (totalDurationSec != null && totalDurationSec > 0) totalDurationSec else current.playbackDurationSeconds,
                     sleepTimerRemainingSeconds = rem - 1
                 )
             }
             current.copy(
                 elapsedSeconds = nextElapsed,
+                elapsedMs = nextElapsedMs,
                 playbackDurationSeconds = if (totalDurationSec != null && totalDurationSec > 0) totalDurationSec else current.playbackDurationSeconds
             )
         }
@@ -397,6 +425,7 @@ class SomniaViewModel : ViewModel() {
             val next = (current.elapsedSeconds + deltaSeconds).coerceIn(0, totalSeconds)
             current.copy(
                 elapsedSeconds = next,
+                elapsedMs = next.toLong() * 1000L,
                 userSeekTargetSeconds = next
             )
         }
@@ -408,6 +437,7 @@ class SomniaViewModel : ViewModel() {
             val next = kotlin.math.round(totalSeconds * fraction).toInt().coerceIn(0, totalSeconds)
             current.copy(
                 elapsedSeconds = next,
+                elapsedMs = next.toLong() * 1000L,
                 userSeekTargetSeconds = next
             )
         }
@@ -664,6 +694,7 @@ class SomniaViewModel : ViewModel() {
                 activeStoryId = if (wasActive) fallbackStoryId else current.activeStoryId,
                 isPlaying = if (wasActive) false else current.isPlaying,
                 elapsedSeconds = if (wasActive) 0 else current.elapsedSeconds,
+                elapsedMs = if (wasActive) 0L else current.elapsedMs,
                 isPlayerSheetOpen = if (wasActive) false else current.isPlayerSheetOpen,
                 isAddStoryOpen = false,
                 editingStory = null

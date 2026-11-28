@@ -13,11 +13,15 @@ import android.graphics.Shader
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import com.salirezam.somnia.model.CoverEngine
 import com.salirezam.somnia.model.IllustrationMotif
 import com.salirezam.somnia.model.StoryLanguage
 import com.salirezam.somnia.model.StoryScene
 import com.salirezam.somnia.model.VoiceEngine
+import com.salirezam.somnia.model.estimateSpokenDurationUnits
+import com.salirezam.somnia.model.normalizeSyncText
+import com.salirezam.somnia.model.writeAudioSyncSidecar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -1363,7 +1367,8 @@ class SomniaCloudGenerator(
                         storyText = storyText,
                         voiceSampleFile = preparedVoice,
                         destAudioFile = destAudioFile,
-                        cancellationToken = cancellationToken
+                        cancellationToken = cancellationToken,
+                        onProgress = onProgress
                     ) ?: false
                 } finally {
                     runCatching { tempWav?.delete() }
@@ -1377,27 +1382,36 @@ class SomniaCloudGenerator(
                 refText = vocalizedRefText,
                 destAudioFile = destAudioFile,
                 isFemaleVoice = isFemaleVoice
-            )
+            ).also { ok ->
+                if (ok) runCatching { generateSilenceAlignedSyncSidecar(destAudioFile, storyText) }
+            }
 
             VoiceEngine.POCKET_TTS_FARSI -> tryPocketTtsFarsiCloud(
                 storyText = vocalizedStoryText,
                 voiceSampleFile = voiceSampleFile,
                 destAudioFile = destAudioFile,
                 isFemaleVoice = isFemaleVoice
-            )
+            ).also { ok ->
+                if (ok) runCatching { generateSilenceAlignedSyncSidecar(destAudioFile, storyText) }
+            }
 
             VoiceEngine.GEMINI_FLASH_TTS -> tryGeminiFlashTts(
                 storyText = vocalizedStoryText,
+                rawStoryText = storyText,
                 geminiApiKey = geminiApiKey,
                 geminiVoiceId = geminiVoiceId,
                 destAudioFile = destAudioFile,
-                isFemaleVoice = isFemaleVoice
+                isFemaleVoice = isFemaleVoice,
+                cancelToken = cancellationToken,
+                onProgress = onProgress
             )
 
             VoiceEngine.GOOGLE_TTS -> tryGoogleTranslateTts(
                 storyText = vocalizedStoryText,
                 language = language,
-                destAudioFile = destAudioFile
+                destAudioFile = destAudioFile,
+                cancelToken = cancellationToken,
+                onProgress = onProgress
             )
 
             VoiceEngine.LOCAL_SAMPLE -> {
@@ -1570,26 +1584,21 @@ class SomniaCloudGenerator(
 
     private fun tryGeminiFlashTts(
         storyText: String,
+        rawStoryText: String = storyText,
         geminiApiKey: String,
         geminiVoiceId: String,
         destAudioFile: File,
-        isFemaleVoice: Boolean
+        isFemaleVoice: Boolean,
+        cancelToken: CancellationToken? = null,
+        onProgress: ((completed: Int, total: Int) -> Unit)? = null
     ): Boolean {
-        if (geminiApiKey.isBlank()) return false
+        if (geminiApiKey.isBlank() || cancelToken?.isCancelled == true) return false
+        val tempChunkFiles = mutableListOf<File>()
+        val tempConvFiles = mutableListOf<File>()
         return try {
-            val cleanStoryText = storyText.replace(Regex("\\s+"), " ").trim()
-            if (cleanStoryText.isBlank()) return false
-
-            val encodedKey = URLEncoder.encode(geminiApiKey.trim(), "UTF-8")
-            val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent?key=$encodedKey")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 25_000
-                readTimeout = 75_000
-                requestMethod = "POST"
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                setRequestProperty("Accept", "application/json")
-            }
+            val chunks = splitStoryIntoParagraphChunks(storyText, maxChars = 420)
+            if (chunks.isEmpty() || cancelToken?.isCancelled == true) return false
+            onProgress?.invoke(0, chunks.size)
 
             // Custom Google AI Studio voice ID if set; otherwise expressive bedtime storyteller
             val voiceName = if (geminiVoiceId.isNotBlank()) {
@@ -1600,81 +1609,252 @@ class SomniaCloudGenerator(
                 "Puck"
             }
 
-            val payload = JSONObject().apply {
-                put("contents", JSONArray().apply {
-                    put(JSONObject().apply {
-                        put("parts", JSONArray().apply {
-                            put(JSONObject().apply {
-                                put("text", cleanStoryText)
-                            })
-                        })
-                    })
-                })
-                put("generationConfig", JSONObject().apply {
-                    put("responseModalities", JSONArray().apply {
-                        put("AUDIO")
-                    })
-                    put("speechConfig", JSONObject().apply {
-                        put("voiceConfig", JSONObject().apply {
-                            put("prebuiltVoiceConfig", JSONObject().apply {
-                                put("voiceName", voiceName)
-                            })
-                        })
-                    })
-                })
-            }
-
-            conn.outputStream.use { os ->
-                os.write(payload.toString().toByteArray(Charsets.UTF_8))
-                os.flush()
-            }
-
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                conn.errorStream?.bufferedReader()?.use { it.readText() }
-                return false
-            }
-
-            val responseStr = conn.inputStream.bufferedReader().use { it.readText() }
-            val root = JSONObject(responseStr)
-            val candidates = root.optJSONArray("candidates") ?: return false
-            if (candidates.length() == 0) return false
-            val firstCandidate = candidates.getJSONObject(0)
-            val content = firstCandidate.optJSONObject("content") ?: return false
-            val parts = content.optJSONArray("parts") ?: return false
-            if (parts.length() == 0) return false
-
-            var audioBytes: ByteArray? = null
-            for (i in 0 until parts.length()) {
-                val part = parts.getJSONObject(i)
-                val inlineData = part.optJSONObject("inlineData")
-                if (inlineData != null) {
-                    val b64 = inlineData.optString("data", "")
-                    if (b64.isNotEmpty()) {
-                        audioBytes = runCatching {
-                            java.util.Base64.getDecoder().decode(b64)
-                        }.getOrElse {
-                            android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
-                        }
-                        break
-                    }
-                }
-            }
-
-            if (audioBytes == null || audioBytes.size < 512) return false
             destAudioFile.parentFile?.mkdirs()
-            destAudioFile.writeBytes(audioBytes)
-            destAudioFile.exists() && destAudioFile.length() > 512
+            val wavChunkFiles = mutableListOf<File>()
+            val segmentTexts = mutableListOf<String>()
+
+            for ((idx, chunkText) in chunks.withIndex()) {
+                if (cancelToken?.isCancelled == true) return false
+                val result = requestGeminiFlashTtsChunk(
+                    chunkText = chunkText,
+                    geminiApiKey = geminiApiKey,
+                    voiceName = voiceName,
+                    cancelToken = cancelToken
+                ) ?: return false
+
+                val (audioBytes, mimeType) = result
+                val wavFile = File(
+                    destAudioFile.parentFile,
+                    "${destAudioFile.nameWithoutExtension}_gem_$idx.wav"
+                ).also { tempChunkFiles.add(it) }
+
+                val savedWav = saveGeminiAudioBytesAsWav(audioBytes, mimeType, wavFile, tempConvFiles)
+                if (!savedWav) return false
+
+                wavChunkFiles.add(wavFile)
+                segmentTexts.add(chunkText)
+                onProgress?.invoke(idx + 1, chunks.size)
+            }
+
+            if (cancelToken?.isCancelled == true || wavChunkFiles.isEmpty()) return false
+
+            val concatOk = concatenateWavFiles(wavChunkFiles, destAudioFile, interChunkSilenceMs = 200)
+            if (!concatOk) return false
+
+            runCatching {
+                writeGeminiSyncSidecar(
+                    destAudioFile = destAudioFile,
+                    chunkWavFiles = wavChunkFiles,
+                    segmentTexts = segmentTexts,
+                    interChunkSilenceMs = 200L
+                )
+            }
+
+            (cancelToken?.isCancelled != true) && destAudioFile.exists() && destAudioFile.length() > 512
         } catch (_: Exception) {
             false
+        } finally {
+            tempChunkFiles.forEach { runCatching { it.delete() } }
+            tempConvFiles.forEach { runCatching { it.delete() } }
+            if (cancelToken?.isCancelled == true) {
+                runCatching { destAudioFile.delete() }
+            }
         }
+    }
+
+    private fun requestGeminiFlashTtsChunk(
+        chunkText: String,
+        geminiApiKey: String,
+        voiceName: String,
+        cancelToken: CancellationToken?
+    ): Pair<ByteArray, String>? {
+        val cleanText = chunkText.replace(Regex("\\s+"), " ").trim()
+        if (cleanText.isBlank()) return null
+
+        val encodedKey = URLEncoder.encode(geminiApiKey.trim(), "UTF-8")
+        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent?key=$encodedKey")
+
+        val payload = JSONObject().apply {
+            put("contents", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("parts", JSONArray().apply {
+                        put(JSONObject().apply {
+                            put("text", cleanText)
+                        })
+                    })
+                })
+            })
+            put("generationConfig", JSONObject().apply {
+                put("responseModalities", JSONArray().apply {
+                    put("AUDIO")
+                })
+                put("speechConfig", JSONObject().apply {
+                    put("voiceConfig", JSONObject().apply {
+                        put("prebuiltVoiceConfig", JSONObject().apply {
+                            put("voiceName", voiceName)
+                        })
+                    })
+                })
+            })
+        }
+        val payloadBytes = payload.toString().toByteArray(Charsets.UTF_8)
+
+        val maxAttempts = 3
+        for (attempt in 1..maxAttempts) {
+            if (cancelToken?.isCancelled == true) return null
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 25_000
+                readTimeout = 75_000
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("Accept", "application/json")
+            }
+            cancelToken?.registerConnection(conn)
+            try {
+                conn.outputStream.use { os ->
+                    os.write(payloadBytes)
+                    os.flush()
+                }
+                val code = conn.responseCode
+                if (cancelToken?.isCancelled == true) return null
+                if (code !in 200..299) {
+                    runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }
+                    val retryable = code == 429 || code in 500..599
+                    if (retryable && attempt < maxAttempts && cancelToken?.isCancelled != true) {
+                        Thread.sleep(if (code == 429) attempt * 4000L else attempt * 2000L)
+                        continue
+                    }
+                    return null
+                }
+
+                val responseStr = conn.inputStream.bufferedReader().use { it.readText() }
+                val root = JSONObject(responseStr)
+                val candidates = root.optJSONArray("candidates") ?: return null
+                if (candidates.length() == 0) return null
+                val firstCandidate = candidates.getJSONObject(0)
+                val content = firstCandidate.optJSONObject("content") ?: return null
+                val parts = content.optJSONArray("parts") ?: return null
+
+                for (i in 0 until parts.length()) {
+                    val part = parts.getJSONObject(i)
+                    val inlineData = part.optJSONObject("inlineData")
+                    if (inlineData != null) {
+                        val b64 = inlineData.optString("data", "")
+                        val mime = inlineData.optString("mimeType", "")
+                        if (b64.isNotEmpty()) {
+                            val decoded = runCatching {
+                                java.util.Base64.getDecoder().decode(b64)
+                            }.getOrElse {
+                                android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                            }
+                            if (decoded.size >= 512) {
+                                return Pair(decoded, mime)
+                            }
+                        }
+                    }
+                }
+                return null
+            } catch (_: Exception) {
+                if (attempt < maxAttempts && cancelToken?.isCancelled != true) {
+                    Thread.sleep(attempt * 2000L)
+                    continue
+                }
+                return null
+            } finally {
+                cancelToken?.unregisterConnection(conn)
+            }
+        }
+        return null
+    }
+
+    private fun saveGeminiAudioBytesAsWav(
+        audioBytes: ByteArray,
+        mimeType: String,
+        destWav: File,
+        tempFilesToClean: MutableList<File>
+    ): Boolean {
+        if (audioBytes.size < 64) return false
+        val isRiffWav = audioBytes.size > 12 &&
+            audioBytes[0] == 'R'.code.toByte() &&
+            audioBytes[1] == 'I'.code.toByte() &&
+            audioBytes[2] == 'F'.code.toByte() &&
+            audioBytes[3] == 'F'.code.toByte()
+        if (isRiffWav) {
+            destWav.writeBytes(audioBytes)
+            return destWav.exists() && destWav.length() > 44
+        }
+
+        val mimeLower = mimeType.lowercase()
+        if (mimeLower.contains("pcm") || mimeLower.contains("l16") || mimeLower.isBlank()) {
+            val rateMatch = Regex("rate=(\\d+)").find(mimeLower)
+            val sampleRate = rateMatch?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceIn(8000, 96000) ?: 24000
+            writePcmToWav(destWav, audioBytes, sampleRate = sampleRate, channels = 1)
+            return destWav.exists() && destWav.length() > 44
+        }
+
+        val ext = when {
+            mimeLower.contains("mp3") || mimeLower.contains("mpeg") -> "mp3"
+            mimeLower.contains("ogg") || mimeLower.contains("opus") -> "ogg"
+            mimeLower.contains("mp4") || mimeLower.contains("m4a") || mimeLower.contains("aac") -> "m4a"
+            else -> "bin"
+        }
+        val rawTemp = File(destWav.parentFile, "${destWav.nameWithoutExtension}_raw.$ext").also {
+            tempFilesToClean.add(it)
+            it.writeBytes(audioBytes)
+        }
+        val converted = ensureWavFormat(rawTemp)
+        if (converted != rawTemp) {
+            tempFilesToClean.add(converted)
+            converted.copyTo(destWav, overwrite = true)
+            return destWav.exists() && destWav.length() > 44
+        }
+        return false
+    }
+
+    private fun writeGeminiSyncSidecar(
+        destAudioFile: File,
+        chunkWavFiles: List<File>,
+        segmentTexts: List<String>,
+        interChunkSilenceMs: Long
+    ) {
+        if (chunkWavFiles.size != segmentTexts.size || chunkWavFiles.isEmpty()) return
+        val fineDurationsMs = mutableListOf<Long>()
+        val fineTexts = mutableListOf<String>()
+
+        for (i in chunkWavFiles.indices) {
+            val chunkFile = chunkWavFiles[i]
+            val chunkText = segmentTexts[i]
+            val chunkDurMs = readWavDurationMs(chunkFile).coerceAtLeast(1L)
+            val trailingSilence = if (i < chunkWavFiles.lastIndex) interChunkSilenceMs else 0L
+
+            // Sub-align multi-sentence chunks using RMS silence valleys so highlighting tracks every sentence
+            val sentences = splitIntoSentencesForSync(chunkText)
+            if (sentences.size > 1) {
+                val subDurations = alignSentencesToWavSilences(chunkFile, sentences, chunkDurMs)
+                if (subDurations != null && subDurations.size == sentences.size) {
+                    for (sIdx in sentences.indices) {
+                        val extra = if (sIdx == sentences.lastIndex) trailingSilence else 0L
+                        fineDurationsMs.add((subDurations[sIdx] + extra).coerceAtLeast(1L))
+                        fineTexts.add(sentences[sIdx])
+                    }
+                    continue
+                }
+            }
+            fineDurationsMs.add((chunkDurMs + trailingSilence).coerceAtLeast(1L))
+            fineTexts.add(chunkText)
+        }
+        writeAudioSyncSidecar(destAudioFile, fineDurationsMs, fineTexts)
     }
 
     private fun tryGoogleTranslateTts(
         storyText: String,
         language: StoryLanguage,
-        destAudioFile: File
+        destAudioFile: File,
+        cancelToken: CancellationToken? = null,
+        onProgress: ((completed: Int, total: Int) -> Unit)? = null
     ): Boolean {
+        val tempChunkFiles = mutableListOf<File>()
         return try {
             // Google Translate TTS uses tl=ar for vocalized Perso-Arabic script (tl=fa returns HTTP 400)
             val langCode = if (language == StoryLanguage.FA) "ar" else "en"
@@ -1684,10 +1864,15 @@ class SomniaCloudGenerator(
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
 
-            if (sentences.isEmpty()) return false
+            if (sentences.isEmpty() || cancelToken?.isCancelled == true) return false
+            onProgress?.invoke(0, sentences.size)
             val combined = ByteArrayOutputStream()
+            val chunkDurationsMs = mutableListOf<Long>()
+            val chunkTexts = mutableListOf<String>()
+            destAudioFile.parentFile?.mkdirs()
 
-            for (chunk in sentences) {
+            for ((idx, chunk) in sentences.withIndex()) {
+                if (cancelToken?.isCancelled == true) return false
                 val encoded = URLEncoder.encode(chunk, "UTF-8")
                 val url = URL("https://translate.google.com/translate_tts?ie=UTF-8&q=$encoded&tl=$langCode&client=tw-ob")
                 val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -1697,20 +1882,43 @@ class SomniaCloudGenerator(
                     setRequestProperty("User-Agent", "Mozilla/5.0")
                     setRequestProperty("Referer", "https://translate.google.com/")
                 }
-                if (conn.responseCode in 200..299) {
-                    conn.inputStream.use { input -> input.copyTo(combined) }
+                cancelToken?.registerConnection(conn)
+                try {
+                    if (conn.responseCode in 200..299) {
+                        val chunkBytes = conn.inputStream.use { it.readBytes() }
+                        if (chunkBytes.isNotEmpty()) {
+                            combined.write(chunkBytes)
+                            val tmp = File(destAudioFile.parentFile, "${destAudioFile.nameWithoutExtension}_gtts_$idx.mp3").also {
+                                tempChunkFiles.add(it)
+                                it.writeBytes(chunkBytes)
+                            }
+                            val durMs = readMediaDurationMs(tmp)
+                            if (durMs > 0L) {
+                                chunkDurationsMs.add(durMs)
+                                chunkTexts.add(chunk)
+                            }
+                        }
+                    }
+                } finally {
+                    cancelToken?.unregisterConnection(conn)
                 }
+                onProgress?.invoke(idx + 1, sentences.size)
             }
 
             val bytes = combined.toByteArray()
-            if (bytes.size > 1024) {
+            if (bytes.size > 1024 && cancelToken?.isCancelled != true) {
                 FileOutputStream(destAudioFile).use { it.write(bytes) }
+                if (chunkDurationsMs.size == chunkTexts.size && chunkDurationsMs.isNotEmpty()) {
+                    runCatching { writeAudioSyncSidecar(destAudioFile, chunkDurationsMs, chunkTexts) }
+                }
                 true
             } else {
                 false
             }
         } catch (_: Exception) {
             false
+        } finally {
+            tempChunkFiles.forEach { runCatching { it.delete() } }
         }
     }
 
@@ -2333,6 +2541,205 @@ class SomniaCloudGenerator(
         return chunks
     }
 
+    internal fun splitStoryIntoParagraphChunks(text: String, maxChars: Int = 420): List<String> {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val paragraphs = trimmed.split(Regex("\\n+"))
+            .map { it.replace(Regex("\\s+"), " ").trim() }
+            .filter { it.isNotEmpty() }
+        if (paragraphs.isEmpty()) return emptyList()
+
+        val result = mutableListOf<String>()
+        for (p in paragraphs) {
+            if (p.length <= maxChars) {
+                result.add(p)
+            } else {
+                result.addAll(splitTextIntoChunks(p, maxChars = maxChars))
+            }
+        }
+        return result
+    }
+
+    internal fun splitIntoSentencesForSync(text: String): List<String> {
+        val clean = text.replace(Regex("\\s+"), " ").trim()
+        if (clean.isEmpty()) return emptyList()
+        return clean.split(Regex("(?<=[.!?؟…])\\s+"))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+    }
+
+    private fun readMediaDurationMs(audioFile: File): Long {
+        if (!audioFile.exists() || audioFile.length() <= 44) return 0L
+        val wavDur = readWavDurationMs(audioFile)
+        if (wavDur > 0L) return wavDur
+        return runCatching {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(audioFile.absolutePath)
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }.getOrDefault(0L)
+    }
+
+    /**
+     * Generates a `.sync.json` sidecar for single-shot TTS audio files (e.g. Pocket-TTS Farsi, OmniVoice)
+     * by detecting natural speech pauses (RMS silence valleys) and aligning paragraph/sentence boundaries.
+     */
+    private fun generateSilenceAlignedSyncSidecar(audioFile: File, storyText: String): Boolean {
+        if (!audioFile.exists() || audioFile.length() <= 512) return false
+        val sentences = storyText.split(Regex("\\n+"))
+            .flatMap { splitIntoSentencesForSync(it) }
+            .filter { normalizeSyncText(it).isNotEmpty() }
+        if (sentences.isEmpty()) return false
+
+        var tempWav: File? = null
+        return try {
+            val wavFile = if (readWavDurationMs(audioFile) > 0L) {
+                audioFile
+            } else {
+                ensureWavFormat(audioFile).also { if (it != audioFile) tempWav = it }
+            }
+            val totalDurMs = readWavDurationMs(wavFile)
+            if (totalDurMs <= 0L) return false
+
+            val durationsMs = if (sentences.size > 1) {
+                alignSentencesToWavSilences(wavFile, sentences, totalDurMs)
+            } else {
+                listOf(totalDurMs)
+            } ?: return false
+
+            writeAudioSyncSidecar(audioFile, durationsMs, sentences)
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching { tempWav?.delete() }
+        }
+    }
+
+    private fun alignSentencesToWavSilences(
+        wavFile: File,
+        sentences: List<String>,
+        totalDurationMs: Long
+    ): List<Long>? {
+        if (sentences.isEmpty() || totalDurationMs <= 0L) return null
+        if (sentences.size == 1) return listOf(totalDurationMs)
+        val frameRms = computeWavFrameRms(wavFile, frameMs = 20) ?: return null
+        return alignSegmentsToRmsEnvelope(sentences, frameRms, frameMs = 20, totalDurationMs = totalDurationMs)
+    }
+
+    private fun computeWavFrameRms(wavFile: File, frameMs: Int = 20): FloatArray? {
+        if (!wavFile.exists() || wavFile.length() <= 44) return null
+        val bytes = wavFile.readBytes()
+        val dataOff = findWavDataOffset(bytes)
+        if (dataOff < 0 || dataOff + 4 > bytes.size || bytes.size < 36) return null
+        val channels = ByteBuffer.wrap(bytes, 22, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt().coerceAtLeast(1)
+        val sampleRate = ByteBuffer.wrap(bytes, 24, 4).order(ByteOrder.LITTLE_ENDIAN).int.coerceAtLeast(8000)
+        val bitsPerSample = ByteBuffer.wrap(bytes, 34, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt()
+        if (bitsPerSample != 16) return null
+
+        val chunkSize = ByteBuffer.wrap(bytes, dataOff, 4).order(ByteOrder.LITTLE_ENDIAN).int
+        val pcmLen = if (chunkSize in 1..(bytes.size - dataOff - 4)) chunkSize else (bytes.size - dataOff - 4)
+        val bytesPerFrame = 2 * channels
+        val totalSamples = pcmLen / bytesPerFrame
+        val samplesPerWindow = (sampleRate * frameMs / 1000).coerceAtLeast(1)
+        val numFrames = (totalSamples / samplesPerWindow).coerceAtLeast(1)
+        val rms = FloatArray(numFrames)
+
+        var byteIdx = dataOff + 4
+        val pcmEnd = dataOff + 4 + pcmLen
+        for (f in 0 until numFrames) {
+            var sumSq = 0.0
+            var count = 0
+            for (s in 0 until samplesPerWindow) {
+                if (byteIdx + 1 >= pcmEnd) break
+                val lo = bytes[byteIdx].toInt() and 0xFF
+                val hi = bytes[byteIdx + 1].toInt()
+                val sample = ((hi shl 8) or lo).toShort().toFloat() / 32768f
+                sumSq += (sample * sample).toDouble()
+                count++
+                byteIdx += bytesPerFrame
+            }
+            rms[f] = if (count > 0) kotlin.math.sqrt(sumSq / count).toFloat() else 0f
+        }
+        return rms
+    }
+
+    internal fun alignSegmentsToRmsEnvelope(
+        segments: List<String>,
+        frameRms: FloatArray,
+        frameMs: Int,
+        totalDurationMs: Long
+    ): List<Long> {
+        if (segments.size <= 1 || frameRms.isEmpty() || totalDurationMs <= 0L) {
+            return listOf(totalDurationMs.coerceAtLeast(1L))
+        }
+
+        // 1. Compute adaptive silence threshold from median active-speech RMS
+        val nonZero = frameRms.filter { it > 0.001f }.sorted()
+        val medianRms = if (nonZero.isNotEmpty()) nonZero[nonZero.size / 2] else 0.05f
+        val silenceThreshold = (medianRms * 0.22f).coerceIn(0.002f, 0.04f)
+
+        // 2. Detect silence valleys (runs >= 140ms) and record each valley's midpoint ms & duration
+        val minSilenceFrames = (140 / frameMs.coerceAtLeast(1)).coerceAtLeast(3)
+        data class SilenceValley(val midMs: Long, val durationMs: Long)
+        val valleys = mutableListOf<SilenceValley>()
+        var runStart = -1
+        for (i in frameRms.indices) {
+            if (frameRms[i] <= silenceThreshold) {
+                if (runStart < 0) runStart = i
+            } else {
+                if (runStart >= 0) {
+                    val runLen = i - runStart
+                    if (runLen >= minSilenceFrames && runStart > 2 && i < frameRms.size - 2) {
+                        val midFrame = (runStart + i) / 2
+                        val midMs = (midFrame.toLong() * frameMs).coerceIn(1L, totalDurationMs - 1L)
+                        val durMs = runLen.toLong() * frameMs
+                        valleys.add(SilenceValley(midMs, durMs))
+                    }
+                    runStart = -1
+                }
+            }
+        }
+
+        // 3. Compute expected cumulative boundary timestamps from spoken duration weights
+        val weights = segments.map { estimateSpokenDurationUnits(it) }
+        val totalWeight = weights.sum().coerceAtLeast(1f)
+        val boundariesMs = mutableListOf<Long>(0L)
+        var accWeight = 0f
+        var prevMs = 0L
+
+        for (i in 0 until segments.lastIndex) {
+            accWeight += weights[i]
+            val expectedMs = ((accWeight / totalWeight) * totalDurationMs.toFloat()).toLong()
+                .coerceIn(prevMs + 100L, totalDurationMs - ((segments.lastIndex - i) * 100L))
+
+            // Search for the best silence valley within +-22% of expected position (capped at +-3.5s)
+            val segExpectedDur = ((weights[i] / totalWeight) * totalDurationMs).toLong()
+            val windowMs = (segExpectedDur * 0.45).toLong().coerceIn(600L, 3500L)
+            val minBound = maxOf(prevMs + 120L, expectedMs - windowMs)
+            val maxBound = minOf(totalDurationMs - 120L, expectedMs + windowMs)
+
+            val bestValley = valleys
+                .filter { it.midMs in minBound..maxBound }
+                .maxByOrNull { v ->
+                    val distFrac = kotlin.math.abs(v.midMs - expectedMs).toFloat() / windowMs.coerceAtLeast(1L).toFloat()
+                    val pauseBonus = (v.durationMs.toFloat() / 600f).coerceAtMost(1.5f)
+                    pauseBonus - distFrac * 1.1f
+                }
+
+            val chosenMs = (bestValley?.midMs ?: expectedMs).coerceIn(prevMs + 1L, totalDurationMs - 1L)
+            boundariesMs.add(chosenMs)
+            prevMs = chosenMs
+        }
+        boundariesMs.add(totalDurationMs)
+
+        return (0 until segments.size).map { idx ->
+            (boundariesMs[idx + 1] - boundariesMs[idx]).coerceAtLeast(1L)
+        }
+    }
+
     private fun readWavDurationMs(wavFile: File): Long {
         if (!wavFile.exists() || wavFile.length() <= 44) return 0L
         val bytes = wavFile.readBytes()
@@ -2349,31 +2756,11 @@ class SomniaCloudGenerator(
 
     private fun writeWavSyncSidecar(destAudioFile: File, chunkFiles: List<File>, segmentTexts: List<String>) {
         if (chunkFiles.size != segmentTexts.size || chunkFiles.isEmpty()) return
-        val arr = JSONArray()
-        var cursorMs = 0L
-        var charCursor = 0
-        for (i in chunkFiles.indices) {
-            val durMs = readWavDurationMs(chunkFiles[i])
-            val segLen = segmentTexts[i].length
-            val obj = JSONObject().apply {
-                put("startMs", cursorMs)
-                put("endMs", cursorMs + durMs)
-                put("charStart", charCursor)
-                put("charEnd", charCursor + segLen)
-            }
-            arr.put(obj)
-            cursorMs += durMs
-            charCursor += segLen + 1 // +1 for space between segments
-        }
-        val root = JSONObject().apply {
-            put("totalMs", cursorMs)
-            put("totalChars", (charCursor - 1).coerceAtLeast(1))
-            put("segments", arr)
-        }
-        File("${destAudioFile.absolutePath}.sync.json").writeText(root.toString(), Charsets.UTF_8)
+        val durations = chunkFiles.map { readWavDurationMs(it).coerceAtLeast(1L) }
+        writeAudioSyncSidecar(destAudioFile, durations, segmentTexts)
     }
 
-    private fun concatenateWavFiles(files: List<File>, destFile: File): Boolean {
+    private fun concatenateWavFiles(files: List<File>, destFile: File, interChunkSilenceMs: Int = 0): Boolean {
         val validFiles = files.filter { it.exists() && it.length() > 44 }
         if (validFiles.isEmpty()) return false
         if (validFiles.size == 1) {
@@ -2388,9 +2775,19 @@ class SomniaCloudGenerator(
             return destFile.exists()
         }
 
+        val channels = ByteBuffer.wrap(firstBytes, 22, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt().coerceAtLeast(1)
+        val sampleRate = ByteBuffer.wrap(firstBytes, 24, 4).order(ByteOrder.LITTLE_ENDIAN).int.coerceAtLeast(8000)
+        val bitsPerSample = ByteBuffer.wrap(firstBytes, 34, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt().coerceAtLeast(8)
+        val silenceBytes = if (interChunkSilenceMs > 0) {
+            val bytesPerMs = (sampleRate * channels * (bitsPerSample / 8).coerceAtLeast(1)) / 1000
+            ByteArray((bytesPerMs * interChunkSilenceMs).coerceAtLeast(0))
+        } else {
+            ByteArray(0)
+        }
+
         val pcmStreams = mutableListOf<ByteArray>()
         var totalPcmSize = 0
-        for (f in validFiles) {
+        for ((idx, f) in validFiles.withIndex()) {
             val bytes = f.readBytes()
             val off = findWavDataOffset(bytes)
             if (off >= 0 && off + 4 <= bytes.size) {
@@ -2399,6 +2796,10 @@ class SomniaCloudGenerator(
                 val pcm = bytes.copyOfRange(off + 4, off + 4 + actualDataSize)
                 pcmStreams.add(pcm)
                 totalPcmSize += pcm.size
+                if (silenceBytes.isNotEmpty() && idx < validFiles.lastIndex) {
+                    pcmStreams.add(silenceBytes)
+                    totalPcmSize += silenceBytes.size
+                }
             }
         }
 

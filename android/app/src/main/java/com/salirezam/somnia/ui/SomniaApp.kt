@@ -189,6 +189,7 @@ fun SomniaApp(
                 uiLanguage = state.uiLanguage,
                 isPlaying = state.isPlaying,
                 elapsedSeconds = state.elapsedSeconds,
+                elapsedMs = state.elapsedMs,
                 totalSeconds = state.effectiveTotalSeconds,
                 onPlayPause = viewModel::togglePlayPause,
                 onSeekBy = viewModel::seekBySeconds,
@@ -421,6 +422,7 @@ fun SomniaApp(
                     isGenerating = activeStory.id in state.generatingStoryIds,
                     generationProgress = state.generationProgressByStory[activeStory.id],
                     elapsedSeconds = state.elapsedSeconds,
+                    elapsedMs = state.elapsedMs,
                     totalDurationSeconds = state.effectiveTotalSeconds,
                     sleepTimerMinutes = state.sleepTimerMinutes,
                     selectedVoiceEngine = state.selectedVoiceEngine,
@@ -1396,6 +1398,7 @@ private fun NowPlayingSheet(
     isGenerating: Boolean,
     generationProgress: GenerationProgress? = null,
     elapsedSeconds: Int,
+    elapsedMs: Long = elapsedSeconds.toLong() * 1000L,
     totalDurationSeconds: Int,
     sleepTimerMinutes: Int?,
     selectedVoiceEngine: VoiceEngine,
@@ -1436,7 +1439,7 @@ private fun NowPlayingSheet(
     val totalSeconds = totalDurationSeconds.coerceAtLeast(1)
     val fraction = (elapsedSeconds.toFloat() / totalSeconds.toFloat()).coerceIn(0f, 1f)
     val activeAudioPath = story.audioPathForVoice(activeVoiceId)
-    val (currentScene, _) = story.syncSceneAndProgress(elapsedSeconds, totalSeconds, activeAudioPath)
+    val (currentScene, _) = story.syncSceneAndProgress(elapsedSeconds, totalSeconds, activeAudioPath, elapsedMs)
     val sceneCount = story.scenes.size.coerceAtLeast(1)
     val sceneNumStr = (currentScene.index + 1).toLocalizedDigits(uiLanguage)
     val totalScenesStr = sceneCount.toLocalizedDigits(uiLanguage)
@@ -2070,9 +2073,11 @@ private fun NowPlayingSheet(
     if (showFullScreenStorybook) {
         FullScreenStorybookDialog(
             story = story,
+            activeAudioPath = activeAudioPath,
             uiLanguage = uiLanguage,
             isPlaying = isPlaying,
             elapsedSeconds = elapsedSeconds,
+            elapsedMs = elapsedMs,
             totalSeconds = totalSeconds,
             onPlayPause = onPlayPause,
             onSeekBy = onSeekBy,
@@ -4750,6 +4755,7 @@ private fun FullScreenStorybookDialog(
     uiLanguage: StoryLanguage,
     isPlaying: Boolean,
     elapsedSeconds: Int,
+    elapsedMs: Long = elapsedSeconds.toLong() * 1000L,
     totalSeconds: Int,
     onPlayPause: () -> Unit,
     onSeekBy: (Int) -> Unit,
@@ -4760,8 +4766,8 @@ private fun FullScreenStorybookDialog(
     val isFa = uiLanguage == StoryLanguage.FA
     val storyIsRtl = story.language == StoryLanguage.FA
     val safeTotal = totalSeconds.coerceAtLeast(1)
-    val fraction = (elapsedSeconds.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f)
-    val (currentScene, localSceneProgress) = story.syncSceneAndProgress(elapsedSeconds, safeTotal, activeAudioPath)
+    val fraction = (elapsedMs.toFloat() / (safeTotal.toFloat() * 1000f)).coerceIn(0f, 1f)
+    val (currentScene, localSceneProgress) = story.syncSceneAndProgress(elapsedSeconds, safeTotal, activeAudioPath, elapsedMs)
     val sceneCount = story.scenes.size.coerceAtLeast(1)
 
     val hostView = LocalView.current

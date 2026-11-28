@@ -417,17 +417,52 @@ private object AudioSyncCache {
     }
 }
 
+fun normalizeSyncText(text: String): String =
+    text.replace(Regex("[\\u064B-\\u065F\\u0670]"), "")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+
+fun writeAudioSyncSidecar(
+    destAudioFile: java.io.File,
+    durationsMs: List<Long>,
+    segmentTexts: List<String>
+): Boolean {
+    if (durationsMs.size != segmentTexts.size || durationsMs.isEmpty()) return false
+    val arr = org.json.JSONArray()
+    var cursorMs = 0L
+    var charCursor = 0
+    for (i in durationsMs.indices) {
+        val durMs = durationsMs[i].coerceAtLeast(1L)
+        val segLen = normalizeSyncText(segmentTexts[i]).length.coerceAtLeast(1)
+        val obj = org.json.JSONObject().apply {
+            put("startMs", cursorMs)
+            put("endMs", cursorMs + durMs)
+            put("charStart", charCursor)
+            put("charEnd", charCursor + segLen)
+        }
+        arr.put(obj)
+        cursorMs += durMs
+        charCursor += segLen + 1 // +1 for space between segments
+    }
+    if (cursorMs <= 0L) return false
+    val root = org.json.JSONObject().apply {
+        put("totalMs", cursorMs)
+        put("totalChars", (charCursor - 1).coerceAtLeast(1))
+        put("segments", arr)
+    }
+    return runCatching {
+        java.io.File("${destAudioFile.absolutePath}.sync.json")
+            .writeText(root.toString(), Charsets.UTF_8)
+        true
+    }.getOrDefault(false)
+}
+
 fun Story.normalizedSceneCharRanges(): List<Pair<Int, Int>> {
     if (scenes.isEmpty()) return listOf(Pair(0, text.length.coerceAtLeast(1)))
     val ranges = mutableListOf<Pair<Int, Int>>()
     var cursor = 0
     for (sc in scenes) {
-        val cleanLen = sc.excerpt
-            .replace(Regex("[\\u064B-\\u065F\\u0670]"), "")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-            .length
-            .coerceAtLeast(1)
+        val cleanLen = normalizeSyncText(sc.excerpt).length.coerceAtLeast(1)
         ranges.add(Pair(cursor, cursor + cleanLen))
         cursor += cleanLen + 1
     }
@@ -437,13 +472,15 @@ fun Story.normalizedSceneCharRanges(): List<Pair<Int, Int>> {
 fun Story.syncSceneAndProgress(
     elapsedSeconds: Int,
     totalSeconds: Int,
-    audioPath: String?
+    audioPath: String?,
+    elapsedMs: Long? = null
 ): Pair<StoryScene, Float> {
     val safeTotal = totalSeconds.coerceAtLeast(1)
+    val effectiveMs = (elapsedMs ?: (elapsedSeconds.toLong() * 1000L)).coerceAtLeast(0L)
     val syncMap = AudioSyncCache.load(audioPath)
     if (syncMap != null && scenes.isNotEmpty()) {
-        val elapsedMs = (elapsedSeconds.toLong() * 1000L).coerceIn(0L, syncMap.totalMs)
-        val charPos = syncMap.charOffsetAtMs(elapsedMs)
+        val clampedMs = effectiveMs.coerceIn(0L, syncMap.totalMs)
+        val charPos = syncMap.charOffsetAtMs(clampedMs)
         val ranges = normalizedSceneCharRanges()
         val totalRangeChars = ranges.lastOrNull()?.second?.coerceAtLeast(1) ?: 1
         val scaledPos = charPos * (totalRangeChars.toFloat() / syncMap.totalChars.coerceAtLeast(1).toFloat())
@@ -455,7 +492,7 @@ fun Story.syncSceneAndProgress(
             }
         }
     }
-    val frac = (elapsedSeconds.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f)
+    val frac = (effectiveMs.toFloat() / (safeTotal.toFloat() * 1000f)).coerceIn(0f, 1f)
     val scene = sceneAtFraction(frac)
     val (sStart, sEnd) = sceneFractionRange(scene.index)
     val localProg = if (sEnd > sStart) ((frac - sStart) / (sEnd - sStart)).coerceIn(0f, 1f) else 0f

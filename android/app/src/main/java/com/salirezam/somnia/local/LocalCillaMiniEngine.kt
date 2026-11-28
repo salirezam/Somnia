@@ -188,7 +188,8 @@ class LocalCillaMiniEngine(
         storyText: String,
         voiceSampleFile: File?,
         destAudioFile: File,
-        cancellationToken: CancellationToken? = null
+        cancellationToken: CancellationToken? = null,
+        onProgress: ((completed: Int, total: Int) -> Unit)? = null
     ): Boolean = withContext(Dispatchers.IO) {
         if (cancellationToken?.isCancelled == true) return@withContext false
         if (!ensureInitialized()) return@withContext false
@@ -212,9 +213,13 @@ class LocalCillaMiniEngine(
             // 2. Split story text into manageable Persian chunks
             val chunks = splitPersianForCilla(storyText, maxChars = 220)
             if (chunks.isEmpty()) return@withContext false
+            onProgress?.invoke(0, chunks.size)
 
             val pcmOut = ByteArrayOutputStream()
-            val silenceBetweenChunks = ByteArray((config.sampleRate * 0.25f).toInt() * 2) // 250ms silence
+            val silenceMs = 250L
+            val silenceBetweenChunks = ByteArray((config.sampleRate * (silenceMs / 1000f)).toInt() * 2) // 250ms silence
+            val chunkDurationsMs = mutableListOf<Long>()
+            val synthesizedTexts = mutableListOf<String>()
 
             for ((chunkIdx, chunkText) in chunks.withIndex()) {
                 if (cancellationToken?.isCancelled == true) return@withContext false
@@ -235,16 +240,33 @@ class LocalCillaMiniEngine(
 
                 if (cancellationToken?.isCancelled == true) return@withContext false
                 pcmOut.write(chunkPcm)
-                if (chunkIdx < chunks.lastIndex) {
+                val speechMs = (chunkPcm.size.toLong() / 2L) * 1000L / config.sampleRate.toLong().coerceAtLeast(8000L)
+                val addedSilence = if (chunkIdx < chunks.lastIndex) {
                     pcmOut.write(silenceBetweenChunks)
+                    silenceMs
+                } else {
+                    0L
                 }
+                chunkDurationsMs.add((speechMs + addedSilence).coerceAtLeast(1L))
+                synthesizedTexts.add(chunkText)
+                onProgress?.invoke(chunkIdx + 1, chunks.size)
             }
 
             val allPcm = pcmOut.toByteArray()
             if (allPcm.isEmpty() || cancellationToken?.isCancelled == true) return@withContext false
 
             writeWavFile(destAudioFile, allPcm, sampleRate = config.sampleRate, channels = 1)
-            destAudioFile.exists() && destAudioFile.length() > 1024
+            val ok = destAudioFile.exists() && destAudioFile.length() > 1024
+            if (ok) {
+                runCatching {
+                    com.salirezam.somnia.model.writeAudioSyncSidecar(
+                        destAudioFile = destAudioFile,
+                        durationsMs = chunkDurationsMs,
+                        segmentTexts = synthesizedTexts
+                    )
+                }
+            }
+            ok
         } catch (_: Exception) {
             false
         }
