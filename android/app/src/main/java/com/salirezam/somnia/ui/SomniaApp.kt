@@ -4283,7 +4283,7 @@ private fun RaaviServerConfigBox(
             },
             placeholder = {
                 Text(
-                    text = "https://raavi-alireza.duckdns.org",
+                    text = "https://your-raavi-server.trycloudflare.com",
                     color = colors.textSecondary.copy(alpha = 0.6f)
                 )
             },
@@ -4304,9 +4304,9 @@ private fun RaaviServerConfigBox(
             supportingText = {
                 Text(
                     text = if (isFa) {
-                        "دامنه یا آی‌پی سرور شخصی راوی (مثال: https://raavi-alireza.duckdns.org/)"
+                        "لینک Google Colab یا آدرس سرور شخصی راوی (مثال: https://your-raavi-server.trycloudflare.com)"
                     } else {
-                        "Private Raavi server domain or IP (e.g. https://raavi-alireza.duckdns.org/)"
+                        "Google Colab tunnel URL or private Raavi server (e.g. https://your-raavi-server.trycloudflare.com)"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.textSecondary

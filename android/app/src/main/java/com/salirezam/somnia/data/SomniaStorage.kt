@@ -164,7 +164,7 @@ class SomniaStorage(private val context: Context) {
             val voiceEngine = VoiceEngine.fromKey(root.optString("selectedVoiceEngine", VoiceEngine.OMNIVOICE.key))
             val coverEngine = CoverEngine.fromKey(root.optString("selectedCoverEngine", CoverEngine.SOMNIA_CARTOON.key))
             val geminiKey = root.optString("geminiApiKey", "")
-            val raaviUrl = root.optString("raaviServerUrl", "https://raavi-alireza.duckdns.org")
+            val raaviUrl = root.optString("raaviServerUrl", "")
             val raaviTimeout = root.optInt("raaviTimeoutSeconds", 300).coerceIn(10, 3600)
             val cillaBundleUrl = root.optString("cillaModelBundleUrl", "")
             val cfAccountId = root.optString("cloudflareAccountId", "")
@@ -186,7 +186,7 @@ class SomniaStorage(private val context: Context) {
                 selectedVoiceEngine = voiceEngine,
                 selectedCoverEngine = coverEngine,
                 geminiApiKey = geminiKey,
-                raaviServerUrl = raaviUrl.ifEmpty { "https://raavi-alireza.duckdns.org" },
+                raaviServerUrl = raaviUrl,
                 raaviTimeoutSeconds = raaviTimeout,
                 cillaModelBundleUrl = cillaBundleUrl,
                 cloudflareAccountId = cfAccountId,

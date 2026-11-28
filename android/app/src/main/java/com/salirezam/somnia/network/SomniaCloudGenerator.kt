@@ -2453,7 +2453,7 @@ class SomniaCloudGenerator(
     }
 
     companion object {
-        const val DEFAULT_RAAVI_SERVER_URL = "https://raavi-alireza.duckdns.org"
+        const val DEFAULT_RAAVI_SERVER_URL = ""
         const val DEFAULT_RAAVI_TIMEOUT_SECONDS = 300
 
         fun buildGeminiStoryGridPrompt(

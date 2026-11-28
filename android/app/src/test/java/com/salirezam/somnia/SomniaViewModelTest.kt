@@ -318,25 +318,25 @@ class SomniaViewModelTest {
     @Test
     fun raaviTtsEngineCanBeSelectedAndServerUrlConfigured() {
         val vm = SomniaViewModel()
-        assertEquals("https://raavi-alireza.duckdns.org", vm.state.value.raaviServerUrl)
+        assertEquals("", vm.state.value.raaviServerUrl)
 
         vm.selectVoiceEngine(VoiceEngine.RAAVI_TTS)
         assertEquals(VoiceEngine.RAAVI_TTS, vm.state.value.selectedVoiceEngine)
         assertEquals("raavi_tts", VoiceEngine.RAAVI_TTS.key)
         assertEquals(VoiceEngine.RAAVI_TTS, VoiceEngine.fromKey("raavi_tts"))
 
-        vm.setRaaviServerUrl("https://custom-raavi.duckdns.org")
-        assertEquals("https://custom-raavi.duckdns.org", vm.state.value.raaviServerUrl)
+        vm.setRaaviServerUrl("https://custom-raavi.trycloudflare.com")
+        assertEquals("https://custom-raavi.trycloudflare.com", vm.state.value.raaviServerUrl)
 
         // Handles trailing slash and missing scheme
-        vm.setRaaviServerUrl("https://raavi-alireza.duckdns.org/")
-        assertEquals("https://raavi-alireza.duckdns.org", vm.state.value.raaviServerUrl)
+        vm.setRaaviServerUrl("https://your-raavi-server.trycloudflare.com/")
+        assertEquals("https://your-raavi-server.trycloudflare.com", vm.state.value.raaviServerUrl)
 
-        vm.setRaaviServerUrl("my-private-server.duckdns.org")
-        assertEquals("https://my-private-server.duckdns.org", vm.state.value.raaviServerUrl)
+        vm.setRaaviServerUrl("my-private-server.example.com")
+        assertEquals("https://my-private-server.example.com", vm.state.value.raaviServerUrl)
 
         vm.setRaaviServerUrl("")
-        assertEquals("https://raavi-alireza.duckdns.org", vm.state.value.raaviServerUrl)
+        assertEquals("", vm.state.value.raaviServerUrl)
 
         // Text splitting logic for long stories
         val generator = com.salirezam.somnia.network.SomniaCloudGenerator()

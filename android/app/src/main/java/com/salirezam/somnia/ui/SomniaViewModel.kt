@@ -78,7 +78,7 @@ data class SomniaUiState(
     val selectedVoiceEngine: VoiceEngine = VoiceEngine.OMNIVOICE,
     val selectedCoverEngine: CoverEngine = CoverEngine.SOMNIA_CARTOON,
     val geminiApiKey: String = "",
-    val raaviServerUrl: String = "https://raavi-alireza.duckdns.org",
+    val raaviServerUrl: String = "",
     val raaviTimeoutSeconds: Int = 300,
     val cillaModelBundleUrl: String = "",
     val cillaModelStatus: CillaModelStatus = CillaModelStatus(),
