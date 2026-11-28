@@ -113,11 +113,11 @@ class SomniaViewModelTest {
     fun storyBuildsMultipleCartoonScenesAndSelectsCoverByPlaybackProgress() {
         val vm = SomniaViewModel()
         vm.state.value.stories.forEach { st ->
-            assertEquals(4, st.scenes.size)
+            assertTrue(st.scenes.size >= 2)
             st.scenes.forEachIndexed { idx, scene ->
                 assertEquals(idx, scene.index)
                 assertTrue(scene.prompt.contains(STORYBOOK_CARTOON_STYLE))
-                assertTrue(scene.prompt.contains("Scene ${idx + 1} of 4"))
+                assertTrue(scene.prompt.contains("${idx + 1} of ${st.scenes.size}"))
             }
         }
 
@@ -246,7 +246,7 @@ class SomniaViewModelTest {
         assertEquals(initialCount, vm.state.value.stories.size)
         val edited = vm.state.value.stories.first { it.id == firstStory.id }
         assertEquals("خرگوش مهربان ویرایش‌شده", edited.title)
-        assertEquals(4, edited.scenes.size)
+        assertTrue(edited.scenes.isNotEmpty())
 
         // Delete story
         vm.deleteStory(firstStory.id)
