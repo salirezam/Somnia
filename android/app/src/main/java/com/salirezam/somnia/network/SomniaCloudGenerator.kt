@@ -796,13 +796,12 @@ class SomniaCloudGenerator(
 
     private fun discoverGeminiImageModels(apiKey: String): List<String> {
         return try {
-            val url = URL(
-                "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=${URLEncoder.encode(apiKey, "UTF-8")}"
-            )
+            val url = URL("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 15_000
                 readTimeout = 20_000
+                setRequestProperty("x-goog-api-key", apiKey.trim())
             }
             if (conn.responseCode !in 200..299) return emptyList()
             val text = conn.inputStream.use { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() }
@@ -851,7 +850,7 @@ class SomniaCloudGenerator(
         for (model in models) {
             try {
                 val endpoint = URL(
-                    "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=${URLEncoder.encode(apiKey, "UTF-8")}"
+                    "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
                 )
                 val body = JSONObject().apply {
                     put(
@@ -877,6 +876,7 @@ class SomniaCloudGenerator(
                     connectTimeout = 25_000
                     readTimeout = 75_000
                     doOutput = true
+                    setRequestProperty("x-goog-api-key", apiKey.trim())
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 }
                 conn.outputStream.use { out ->
@@ -1672,8 +1672,7 @@ class SomniaCloudGenerator(
         val cleanText = chunkText.replace(Regex("\\s+"), " ").trim()
         if (cleanText.isBlank()) return null
 
-        val encodedKey = URLEncoder.encode(geminiApiKey.trim(), "UTF-8")
-        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent?key=$encodedKey")
+        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent")
 
         val payload = JSONObject().apply {
             put("contents", JSONArray().apply {
@@ -1708,6 +1707,7 @@ class SomniaCloudGenerator(
                 readTimeout = 75_000
                 requestMethod = "POST"
                 doOutput = true
+                setRequestProperty("x-goog-api-key", geminiApiKey.trim())
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 setRequestProperty("Accept", "application/json")
             }

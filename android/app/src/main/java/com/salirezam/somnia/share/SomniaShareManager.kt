@@ -973,12 +973,41 @@ class SomniaShareManager {
             return candidate
         }
 
+        private fun isSafeExportMediaFile(file: File): Boolean {
+            if (!file.exists() || !file.isFile) return false
+            val nameLower = file.name.lowercase(Locale.US)
+            if (nameLower == "somnia_state.json" || nameLower == "somnia_secrets.enc" || nameLower.endsWith(".jks") || nameLower.endsWith(".enc")) {
+                return false
+            }
+            val allowedExt = nameLower.endsWith(".wav") ||
+                nameLower.endsWith(".mp3") ||
+                nameLower.endsWith(".m4a") ||
+                nameLower.endsWith(".ogg") ||
+                nameLower.endsWith(".aac") ||
+                nameLower.endsWith(".jpg") ||
+                nameLower.endsWith(".jpeg") ||
+                nameLower.endsWith(".png") ||
+                nameLower.endsWith(".webp") ||
+                nameLower.endsWith(".sync.json")
+            if (!allowedExt) return false
+            val canon = runCatching { file.canonicalPath.replace('\\', '/') }.getOrNull() ?: return false
+            // If located inside Android app-private files/, strictly restrict to voices/, audio/, or covers/
+            if (canon.contains("/files/")) {
+                val afterFiles = canon.substringAfter("/files/")
+                if (!afterFiles.startsWith("voices/") && !afterFiles.startsWith("audio/") && !afterFiles.startsWith("covers/")) {
+                    return false
+                }
+            }
+            return true
+        }
+
         private fun writeFileEntry(
             zos: ZipOutputStream,
             entryName: String,
             sourceFile: File,
             writtenEntries: MutableSet<String>
         ): Boolean {
+            if (!isSafeExportMediaFile(sourceFile)) return false
             val normalized = entryName.replace('\\', '/')
             if (!writtenEntries.add(normalized)) return false
             zos.putNextEntry(ZipEntry(normalized))

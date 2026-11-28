@@ -125,10 +125,7 @@ object PersianVocalizer {
 
     private fun requestGeminiSmartDiacritics(plainBatch: String, apiKey: String): String? {
         return try {
-            val url = URL(
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" +
-                    URLEncoder.encode(apiKey, "UTF-8")
-            )
+            val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")
             val prompt = buildString {
                 appendLine("متن فارسی زیر را به صورت «اعراب‌گذاری هوشمند و استاندارد فارسی معیار (تهرانی)» حرکت‌گذاری کن.")
                 appendLine("قوانین بسیار مهم:")
@@ -167,6 +164,7 @@ object PersianVocalizer {
                 readTimeout = 40_000
                 doOutput = true
                 requestMethod = "POST"
+                setRequestProperty("x-goog-api-key", apiKey.trim())
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             }
             conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }

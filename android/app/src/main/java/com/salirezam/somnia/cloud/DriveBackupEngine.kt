@@ -820,11 +820,15 @@ class DriveBackupEngine {
 
             val merged = JSONObject(localObj.toString())
 
-            // Fill in missing or blank top-level scalar settings from remote (preserving local values)
-            val remoteTopKeys = resolvedRemote.keys()
-            while (remoteTopKeys.hasNext()) {
-                val key = remoteTopKeys.next()
-                if (key == "voices" || key == "stories" || key == "playlists") continue
+            // Fill in missing or blank top-level scalar settings from an explicit non-sensitive allow-list only
+            val mergeableSettingsAllowList = setOf(
+                "uiLanguage",
+                "themeMode",
+                "selectedVoiceEngine",
+                "selectedCoverEngine",
+                "raaviTimeoutSeconds"
+            )
+            for (key in mergeableSettingsAllowList) {
                 val remoteVal = resolvedRemote.opt(key) ?: continue
                 val localVal = merged.opt(key)
                 if (localVal == null || localVal == JSONObject.NULL) {
@@ -1188,14 +1192,18 @@ class DriveBackupEngine {
         internal fun toAbsolutePath(filesDir: File, rawOrRelPath: String): String {
             if (rawOrRelPath.isBlank()) return ""
             val normalized = rawOrRelPath.replace('\\', '/')
+            // Reject absolute paths and path traversal; only accept relative paths under voices/, audio/, covers/
             val isAbsolute = File(rawOrRelPath).isAbsolute ||
                 normalized.startsWith("/") ||
                 Regex("^[A-Za-z]:/").containsMatchIn(normalized)
-            return if (isAbsolute) {
-                rawOrRelPath
-            } else {
-                File(filesDir, normalized).absolutePath
-            }
+            if (isAbsolute) return ""
+            val clean = normalized.trimStart('/')
+            val allowedPrefix = clean.startsWith("voices/") ||
+                clean.startsWith("audio/") ||
+                clean.startsWith("covers/")
+            if (!allowedPrefix) return ""
+            val baseCanonical = runCatching { filesDir.canonicalFile }.getOrElse { filesDir.absoluteFile }
+            return safeResolveUnder(baseCanonical, clean)?.absolutePath.orEmpty()
         }
 
         private fun safeResolveUnder(baseCanonical: File, relativePath: String): File? {
