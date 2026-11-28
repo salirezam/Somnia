@@ -12,6 +12,7 @@ import com.salirezam.somnia.data.SomniaStorage
 import com.salirezam.somnia.local.CillaModelStatus
 import com.salirezam.somnia.local.LocalCillaMiniEngine
 import com.salirezam.somnia.local.LocalPersianEzafeEngine
+import com.salirezam.somnia.local.LocalPersianG2pDiacritizer
 import com.salirezam.somnia.model.CoverEngine
 import com.salirezam.somnia.model.DriveConflictPrompt
 import com.salirezam.somnia.model.DriveRestoreMode
@@ -135,6 +136,7 @@ class SomniaViewModel : ViewModel() {
     private val cloudGenerator = SomniaCloudGenerator()
     private var localCillaEngine: LocalCillaMiniEngine? = null
     private var localEzafeEngine: LocalPersianEzafeEngine? = null
+    private var localG2pDiacritizer: LocalPersianG2pDiacritizer? = null
     private var googleAuthManager: GoogleAuthManager? = null
     private var driveBackupEngine: DriveBackupEngine? = null
     private var shareManager: SomniaShareManager? = null
@@ -180,9 +182,9 @@ class SomniaViewModel : ViewModel() {
             voiceCacheDir = somniaStorage.cillaVoiceCacheDir
         )
         localCillaEngine = cillaEngine
-        localEzafeEngine = LocalPersianEzafeEngine(
-            modelsRootDir = somniaStorage.cillaModelsDir.parentFile ?: somniaStorage.cillaModelsDir
-        )
+        val modelsRoot = somniaStorage.cillaModelsDir.parentFile ?: somniaStorage.cillaModelsDir
+        localEzafeEngine = LocalPersianEzafeEngine(modelsRootDir = modelsRoot)
+        localG2pDiacritizer = LocalPersianG2pDiacritizer(modelsRootDir = modelsRoot)
         _state.update { it.copy(cillaModelStatus = cillaEngine.inspectStatus()) }
         // Ensure every story has all 4 scenes and generate all missing scene covers first
         viewModelScope.launch {
@@ -1181,16 +1183,16 @@ class SomniaViewModel : ViewModel() {
         val job = viewModelScope.launch {
             try {
                 val isFa = _state.value.uiLanguage == StoryLanguage.FA
-                val ezafeEngine = localEzafeEngine
-                val vocalized = if (ezafeEngine != null) {
-                    ezafeEngine.applyPersianEzafe(story.text) { status ->
+                val g2pEngine = localG2pDiacritizer
+                val vocalized = if (g2pEngine != null) {
+                    g2pEngine.diacritizeText(story.text) { status ->
                         val statusMsg = when (status) {
-                            "downloading_tokenizer", "downloading_model" ->
-                                if (isFa) "در حال دانلود مدل فارسی ALBERT (۳۸ مگابایت، فقط یک بار)..."
-                                else "Downloading Persian Ezafe ALBERT model (38 MB, one-time)..."
-                            "running" ->
-                                if (isFa) "در حال تحلیل کسره اضافه با مدل فارسی ALBERT..."
-                                else "Analyzing Persian Ezafe with on-device ALBERT model..."
+                            "downloading_g2p" ->
+                                if (isFa) "در حال دانلود مدل فارسی Persian-G2P-Tiny (حدود ۹ مگابایت، فقط یک بار)..."
+                                else "Downloading Persian-G2P-Tiny model (~9 MB, one-time)..."
+                            "running_g2p" ->
+                                if (isFa) "در حال اعراب‌گذاری دقیق فارسی (َ ِ ُ ّ و کسره اضافه)..."
+                                else "Applying Persian diacritics (َ ِ ُ ّ + Ezafe) on-device..."
                             else -> null
                         }
                         if (statusMsg != null) {
@@ -1205,9 +1207,9 @@ class SomniaViewModel : ViewModel() {
                     _state.update {
                         it.copy(
                             lastGenerationMessage = if (isFa) {
-                                "دانلود یا اجرای مدل فارسی ALBERT ناموفق بود. برای دانلود یک‌باره (۳۸ مگابایت) اتصال اینترنت را بررسی کنید."
+                                "دانلود یا اجرای مدل فارسی Persian-G2P-Tiny ناموفق بود. برای دانلود یک‌باره (۹ مگابایت) اتصال اینترنت را بررسی کنید."
                             } else {
-                                "Could not download or run Persian Ezafe ALBERT model. Check internet for the one-time 38 MB download."
+                                "Could not download or run Persian-G2P-Tiny model. Check internet for the one-time ~9 MB download."
                             }
                         )
                     }
@@ -1236,18 +1238,18 @@ class SomniaViewModel : ViewModel() {
                     if (cancelToken.isCancelled) return@launch
                     val engineName = voiceEngine.displayName(_state.value.uiLanguage)
                     val msg = if (ok) {
-                        if (isFa) "کسره اضافه با مدل فارسی ALBERT اعمال شد و صدای قصه با «$engineName» بازسازی شد."
-                        else "Persian Ezafe applied via on-device ALBERT model and audio regenerated with \"$engineName\"."
+                        if (isFa) "اعراب‌گذاری کامل فارسی با مدل Persian-G2P-Tiny انجام شد و صدای قصه با «$engineName» بازسازی شد."
+                        else "Full Persian diacritics applied via Persian-G2P-Tiny and audio regenerated with \"$engineName\"."
                     } else {
-                        if (isFa) "کسره اضافه با مدل فارسی ALBERT اعمال شد، اما موتور «$engineName» پاسخ نداد."
-                        else "Persian Ezafe applied via ALBERT model, but voice engine \"$engineName\" did not respond."
+                        if (isFa) "اعراب‌گذاری کامل فارسی انجام شد، اما موتور «$engineName» پاسخ نداد."
+                        else "Full Persian diacritics applied via Persian-G2P-Tiny, but voice engine \"$engineName\" did not respond."
                     }
                     _state.update { it.copy(lastGenerationMessage = msg) }
                 } else {
                     val msg = if (isFa) {
-                        "اعراب‌گذاری کسره اضافه با مدل فارسی ALBERT (آفلاین، ۹۸.۷٪ دقت) انجام شد."
+                        "اعراب‌گذاری کامل فارسی (َ ِ ُ ّ و کسره اضافه) با مدل آفلاین Persian-G2P-Tiny انجام شد."
                     } else {
-                        "Persian Ezafe diacritics applied with on-device ALBERT model (98.7% F1)."
+                        "Full Persian diacritics (َ ِ ُ ّ + Ezafe) applied with offline Persian-G2P-Tiny model."
                     }
                     _state.update { it.copy(lastGenerationMessage = msg) }
                 }
@@ -1278,8 +1280,8 @@ class SomniaViewModel : ViewModel() {
         }
         viewModelScope.launch {
             try {
-                val ezafeEngine = localEzafeEngine
-                val vocalized = ezafeEngine?.applyPersianEzafe(rawText)
+                val g2pEngine = localG2pDiacritizer
+                val vocalized = g2pEngine?.diacritizeText(rawText)
                 if (!vocalized.isNullOrBlank()) {
                     onResult(vocalized)
                 } else {
@@ -1287,9 +1289,9 @@ class SomniaViewModel : ViewModel() {
                     _state.update {
                         it.copy(
                             lastGenerationMessage = if (isFa) {
-                                "دانلود مدل فارسی ALBERT (۳۸ مگابایت، یک‌باره) ناموفق بود. اتصال اینترنت را بررسی کنید."
+                                "دانلود مدل فارسی Persian-G2P-Tiny (۹ مگابایت، یک‌باره) ناموفق بود. اتصال اینترنت را بررسی کنید."
                             } else {
-                                "Could not download Persian Ezafe ALBERT model (38 MB one-time). Check your internet connection."
+                                "Could not download Persian-G2P-Tiny model (~9 MB one-time). Check your internet connection."
                             }
                         )
                     }

@@ -1621,7 +1621,7 @@ private fun NowPlayingSheet(
                             },
                             text = {
                                 Text(
-                                    text = if (isFa) "اعراب‌گذاری کسره اضافه (مدل فارسی ALBERT)" else "Smart Persian Ezafe (ALBERT)",
+                                    text = if (isFa) "اعراب‌گذاری کامل فارسی (Persian-G2P-Tiny)" else "Full Persian Diacritics (Persian-G2P-Tiny)",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.textPrimary
                                 )
@@ -2123,7 +2123,7 @@ private fun NowPlayingSheet(
             RegenerateConfirmTarget.VOICE ->
                 if (isFa) "انتخاب موتور و صدا برای ساخت مجدد" else "Choose voice engine & narrators"
             RegenerateConfirmTarget.VOCALIZE ->
-                if (isFa) "اعراب‌گذاری هوشمند فارسی (مدل ALBERT)" else "Smart Persian Ezafe (ALBERT Model)"
+                if (isFa) "اعراب‌گذاری کامل فارسی (Persian-G2P-Tiny)" else "Full Persian Diacritics (Persian-G2P-Tiny)"
         }
 
         AlertDialog(
