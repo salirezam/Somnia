@@ -21,7 +21,7 @@
 
 ---
 
-## Step 3 — Configure Google Auth Platform (OAuth Consent Screen)
+## Step 3 — Configure Google Auth Platform (Branding & OAuth Consent)
 1. In the left menu, open **Google Auth Platform** (or **APIs & Services → OAuth consent screen**).
 2. Click **Get Started** (if not yet configured):
    - **App name:** `Somnia`
@@ -29,6 +29,12 @@
    - **Audience:** Select **External**.
    - **Contact Information:** Enter your Gmail address.
    - Accept the Google API Services User Data Policy and click **Create**.
+3. Open **Branding** and fill in the required links (Google requires these before enabling **Publish app**; leave **App logo** empty so it doesn't trigger extra logo review):
+   - **Application home page:** `https://github.com/<your-username>/Somnia`
+   - **Application privacy policy link:** `https://github.com/<your-username>/Somnia/blob/main/docs/privacy_policy.md`
+   - **Application Terms of Service link:** `https://github.com/<your-username>/Somnia/blob/main/LICENSE`
+   - **Authorised domains:** Add `github.com`
+   - Click **Save**.
 
 ---
 
@@ -78,5 +84,5 @@ No client ID needs to be hardcoded in Somnia — Google Play Services automatica
 
 ## Troubleshooting
 - **Error code `10` (`DEVELOPER_ERROR`):** The APK installed on the phone was signed with a keystore whose SHA-1 is not registered under **Clients** for `com.salirezam.somnia`, or Google Drive API is not enabled yet. Wait 1–2 minutes after creating the OAuth client and retry.
-- **Error `403 access_denied`:** Your app is still in **Testing** mode and the Gmail account trying to sign in hasn't been added under **Audience → Test users**.
+- **Error `Access blocked: Somnia has not completed the Google verification process` (`403 access_denied`):** Your app is still in **Testing** mode and the Gmail account trying to sign in isn't listed under **Audience → Test users**. Either add the email to **Test users**, or fill out **Branding** (Step 3) and click **Publish app** under **Audience** (Step 5) to move to **In production**.
 - **Error `12501`:** The user closed or cancelled the Google Sign-In dialog.
