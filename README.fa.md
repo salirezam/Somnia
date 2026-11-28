@@ -14,7 +14,8 @@
 
 - 🗣️ **شبیه‌سازی صدای اعضای خانواده (Zero-Shot Voice Cloning)** — تنها ۱۰ تا ۲۵ ثانیه از صدای مامان، بابا یا پدربزرگ و مادربزرگ را ضبط کنید تا هر قصه‌ای با صدای خودتان خوانده شود.
 - 🎨 **تصویرسازی هوشمند برای هر پاراگراف** — هر قصه به‌طور خودکار به صحنه‌ها تقسیم شده و برای هر پاراگراف تصویر تمام‌صفحه بدون حاشیه سفید ساخته می‌شود.
-- 📖 **حالت کتاب مصور تمام‌صفحه (Full-Screen Storybook)** — با لمس تصویر قصه حین پخش، تصویر تمام‌صفحه و قابل ورق‌زدن (اسلاید به چپ و راست) باز می‌شود، متن قصه همزمان با صدا با رنگ طلایی هایلایت می‌شود و صحنه‌ها با زمان‌بندی دقیق WAV (`.sync.json`) به‌صورت خودکار تغییر می‌کنند؛ همراه با دکمه‌های ۵ ثانیه قبل، پخش/توقف و ۵ ثانیه بعد.
+- 📖 **حالت کتاب مصور تمام‌صفحه (Full-Screen Storybook)** — با لمس تصویر قصه حین پخش، تصویر تمام‌صفحه و قابل ورق‌زدن (اسلاید به چپ و راست) باز می‌شود، متن قصه همزمان با صدا با دقت **۲۵۰ میلی‌ثانیه** با رنگ طلایی هایلایت می‌شود و صحنه‌ها با زمان‌بندی دقیق (`.sync.json`) برای **تمام موتورهای صدا** (راوی، Gemini 3.8 Flash TTS، سیلا مینی، Google TTS، Pocket-TTS و OmniVoice) به‌صورت خودکار تغییر می‌کنند؛ همراه با دکمه‌های ۵ ثانیه قبل، پخش/توقف و ۵ ثانیه بعد.
+- ✍️ **اعراب‌گذاری هوشمند و کاملاً آفلاین فارسی روی گوشی** — افزودن دقیق حرکات کوتاه فارسی معیار (`َ ِ ُ ّ`)، تفکیک کلمات هم‌نگاره و کسرهٔ اضافه (`ِ` / `ٔ`) با مدل ۶.۴ مگابایتی **`Persian-G2P-Tiny`** (دانلود یک‌باره، بدون نیاز به کلید API) همراه با دکمه **حذف اعراب** در ویرایشگر قصه و نشانگر **پشتیبانی از اعراب** روی موتورهای صوتی سازگار.
 - 🌙 **پخش کاملاً آفلاین مخصوص خواب کودک** — پس از ساخت صدا (`.wav`) و تصاویر (`.jpg`)، فایل‌ها برای همیشه در گوشی ذخیره می‌شوند. شامل تایمر خواب با محو شدن نرم ۱۰ ثانیه‌ای صدا، فهرست پخش (Playlist)، رابط کاربری راست‌به‌چپ فارسی و انگلیسی، و تم شب/روز/سیستم.
 - 📦 **نسخه‌های امضاشده برای همه معماری‌ها** — ساخت خودکار در GitHub Actions با اجرای تست‌ها، امضای دیجیتال و فایل‌های اعتبارسنجی SHA-256.
 
@@ -118,7 +119,7 @@
 | پوشه | کاربرد |
 | :--- | :--- |
 | `android/` | کد منبع اپلیکیشن اندروید (Kotlin + Jetpack Compose, Material 3, ONNX Runtime, MediaPlayer) |
-| `tools/` | نوت‌بوک `raavi_colab.ipynb` (سرور تک‌کلیکه Colab T4 GPU) و اسکریپت `export_cilla_mini_onnx.py` |
+| `tools/` | نوت‌بوک `raavi_colab.ipynb` (سرور تک‌کلیکه Colab T4 GPU) و اسکریپت‌های `export_cilla_mini_onnx.py` و `export_persian_g2p_onnx.py` |
 | `docs/` | اسکرین‌شات‌ها، [راهنمای تنظیم Google Drive OAuth](docs/google_drive_oauth_setup.md)، مستندات طراحی و راهنمای ضبط صدا |
 | `.github/workflows/` | ورک‌فلوی تست خودکار و انتشار نسخه‌های امضاشده برای تمام معماری‌ها |
 
@@ -153,6 +154,7 @@ cd android
 - **[راوی پارسی‌گو (`hamid-morsali-786/raavi-tts`)](https://github.com/hamid-morsali-786/raavi-tts)** — سرور شبیه‌سازی صدای فارسی برای Colab و سرور شخصی
 - **[Pocket-TTS Farsi v2 ONNX (`Nimaone/pocket-tts-farsi-v2-onnx`)](https://huggingface.co/Nimaone/pocket-tts-farsi-v2-onnx)** و **[`mehdi-hf/pocket-tts-farsi-v2`](https://huggingface.co/mehdi-hf/pocket-tts-farsi-v2)** — وزن‌های ONNX، مبدل G2P و توکنایزر فارسی
 - **[Cilla-Mini (`mehdi-hf/cilla-mini`)](https://huggingface.co/mehdi-hf/cilla-mini)** — مدل سبک ۱۸ میلیونی فارسی برای اجرای کاملاً آفلاین روی گوشی
+- **[Persian-G2P-Tiny (`mehdi-hf/persian-g2p-tiny`)](https://huggingface.co/mehdi-hf/persian-g2p-tiny)**، **[HomoRich (`MahtaFetrat/HomoRich-G2P-Persian`)](https://huggingface.co/datasets/MahtaFetrat/HomoRich-G2P-Persian)** و **[Persian Ezafe ALBERT (`abreza/persian-ezafe-albert`)](https://huggingface.co/abreza/persian-ezafe-albert)** — اعراب‌گذاری آفلاین فارسی، تفکیک کلمات هم‌نگاره و تشخیص کسره اضافه روی گوشی
 - **[Kyutai Pocket-TTS](https://github.com/kyutai-labs/pocket-tts)** — معماری پایه Pocket-TTS
 - **[ONNX Runtime Android (`microsoft/onnxruntime`)](https://github.com/microsoft/onnxruntime)** — موتور اجرای آفلاین مدل‌های ONNX روی اندروید
 - **[FLUX.1 Schnell (`black-forest-labs/FLUX.1-schnell`)](https://huggingface.co/black-forest-labs/FLUX.1-schnell)** — تصویرسازی کتاب کودک از طریق Cloudflare Workers AI و Hugging Face Spaces

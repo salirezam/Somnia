@@ -12,7 +12,8 @@ A family bedtime-story app for Android that reads illustrated stories in **your 
 
 - 🗣️ **Zero-Shot Family Voice Cloning** — Record a 10–25 second sample of Mom, Dad, or Grandparents and hear any bedtime story narrated in their voice.
 - 🎨 **Paragraph-by-Paragraph AI Illustrations** — Automatically splits each story into scenes and generates borderless storybook illustrations for every paragraph.
-- 📖 **Full-Screen Storybook Mode** — Tap the cover picture during playback for a full-screen slidable picture book (`HorizontalPager`) with **live gold-highlighted text**, auto-advancing scenes synced via exact WAV chunk timestamps (`.sync.json`), and `-5s` / Play-Pause / `+5s` controls.
+- 📖 **Full-Screen Storybook Mode** — Tap the cover picture during playback for a full-screen slidable picture book (`HorizontalPager`) with **smooth 250ms live gold-highlighted text**, auto-advancing scenes synced via `.sync.json` timestamps across **all voice engines** (Raavi, Gemini 3.8 Flash TTS, Cilla-Mini, Google TTS, Pocket-TTS, OmniVoice), and `-5s` / Play-Pause / `+5s` controls.
+- ✍️ **On-Device Offline Persian Diacritizer** — Restore accurate Modern Persian short vowels (`َ ِ ُ ّ`), homograph disambiguation, and *Ezafe* (`ِ` / `ٔ`) 100% offline via the 6.4 MB quantized **`Persian-G2P-Tiny`** ONNX model (auto-downloaded once, zero API key), plus one-tap **Remove Diacritics** in the Story Editor and **Supports Diacritics** badges on compatible voice engines.
 - 🌙 **Bedtime-Ready Offline Playback** — Once generated, audio (`.wav`) and covers (`.jpg`) are stored permanently on your phone. Includes a sleep timer with smooth 10-second fade-out, playlists, RTL Persian + English UI, and Dark/Light/System themes.
 - 📦 **Signed Multi-ABI & Universal Releases** — Automated GitHub Actions builds with unit tests, `apksigner` certificate fingerprints, and SHA-256 checksums.
 
@@ -116,7 +117,7 @@ Every release includes per-APK `.sha256` checksums, `SHA256SUMS.txt`, and `SIGNI
 | Folder | Purpose |
 | :--- | :--- |
 | `android/` | Android app (Kotlin + Jetpack Compose, Material 3, ONNX Runtime, MediaPlayer) |
-| `tools/` | `raavi_colab.ipynb` (1-click Colab T4 GPU server) & `export_cilla_mini_onnx.py` |
+| `tools/` | `raavi_colab.ipynb` (1-click Colab T4 GPU server), `export_cilla_mini_onnx.py`, & `export_persian_g2p_onnx.py` |
 | `docs/` | Screenshots, [Google Drive OAuth setup guide](docs/google_drive_oauth_setup.md), design notes, and recording guides |
 | `.github/workflows/` | Automated CI test gate + signed multi-ABI & universal APK release workflow |
 
@@ -141,6 +142,7 @@ Somnia builds on and integrates with these awesome open-source projects and mode
 - **[Raavi Persian TTS (`hamid-morsali-786/raavi-tts`)](https://github.com/hamid-morsali-786/raavi-tts)** — Self-hosted / Colab Persian zero-shot voice cloning server
 - **[Pocket-TTS Farsi v2 ONNX (`Nimaone/pocket-tts-farsi-v2-onnx`)](https://huggingface.co/Nimaone/pocket-tts-farsi-v2-onnx)** & **[`mehdi-hf/pocket-tts-farsi-v2`](https://huggingface.co/mehdi-hf/pocket-tts-farsi-v2)** — Persian ONNX TTS weights, G2P, and tokenizer
 - **[Cilla-Mini (`mehdi-hf/cilla-mini`)](https://huggingface.co/mehdi-hf/cilla-mini)** — Compact 18M Persian TTS model for 100% offline on-device ONNX inference
+- **[Persian-G2P-Tiny (`mehdi-hf/persian-g2p-tiny`)](https://huggingface.co/mehdi-hf/persian-g2p-tiny)**, **[HomoRich (`MahtaFetrat/HomoRich-G2P-Persian`)](https://huggingface.co/datasets/MahtaFetrat/HomoRich-G2P-Persian)** & **[Persian Ezafe ALBERT (`abreza/persian-ezafe-albert`)](https://huggingface.co/abreza/persian-ezafe-albert)** — On-device offline Persian diacritization, homograph disambiguation, and Ezafe detection
 - **[Kyutai Pocket-TTS](https://github.com/kyutai-labs/pocket-tts)** — Underlying Pocket-TTS architecture
 - **[ONNX Runtime Android (`microsoft/onnxruntime`)](https://github.com/microsoft/onnxruntime)** — 16 KB page-aligned on-device inference runtime
 - **[FLUX.1 Schnell (`black-forest-labs/FLUX.1-schnell`)](https://huggingface.co/black-forest-labs/FLUX.1-schnell)** — Storybook illustration generation via Cloudflare Workers AI & Hugging Face Spaces
