@@ -1,0 +1,179 @@
+name: Build & Publish Android Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag name (leave blank to use v<versionName> from build.gradle.kts)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Build Signed Multi-ABI + Universal APKs
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Extract version & tag metadata
+        id: meta
+        shell: bash
+        run: |
+          VERSION_NAME=$(grep -E 'versionName\s*=' android/app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION_CODE=$(grep -E 'versionCode\s*=' android/app/build.gradle.kts | head -n1 | sed -E 's/[^0-9]*([0-9]+).*/\1/')
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ github.event.inputs.tag_name }}" ]]; then
+            TAG_NAME="${{ github.event.inputs.tag_name }}"
+          else
+            TAG_NAME="v${VERSION_NAME}"
+          fi
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Building Somnia ${VERSION_NAME} (code ${VERSION_CODE}) for tag ${TAG_NAME}"
+
+      - name: Prepare signing keystore
+        id: signing
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS_SECRET: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          KEYSTORE_FILE="${GITHUB_WORKSPACE}/android/app/release-keystore.jks"
+          if [[ -n "$KEYSTORE_B64" && -n "$KEYSTORE_PASS" && -n "$KEY_ALIAS_SECRET" && -n "$KEY_PASS" ]]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_FILE"
+            echo "RELEASE_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+            echo "RELEASE_KEYSTORE_PASSWORD=${KEYSTORE_PASS}" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_ALIAS=${KEY_ALIAS_SECRET}" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_PASSWORD=${KEY_PASS}" >> "$GITHUB_ENV"
+            echo "signing_mode=production" >> "$GITHUB_OUTPUT"
+            echo "✅ Using production release keystore from GitHub Secrets."
+          else
+            echo "⚠️ RELEASE_KEYSTORE_BASE64 secrets not set — generating ephemeral signing key for this build."
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_FILE" \
+              -storepass "somnia-ephemeral" \
+              -alias "somnia" \
+              -keypass "somnia-ephemeral" \
+              -keyalg RSA -keysize 2048 -validity 3650 \
+              -dname "CN=Somnia CI, OU=Release, O=Somnia, L=Unknown, S=Unknown, C=US"
+            echo "RELEASE_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+            echo "RELEASE_KEYSTORE_PASSWORD=somnia-ephemeral" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_ALIAS=somnia" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_PASSWORD=somnia-ephemeral" >> "$GITHUB_ENV"
+            echo "signing_mode=ephemeral" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build multi-ABI and universal release APKs
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease -PenableAbiSplits=true --no-daemon
+
+      - name: Package APKs, verify signatures, and generate SHA-256 checksums
+        shell: bash
+        run: |
+          OUT_DIR="${GITHUB_WORKSPACE}/release-artifacts"
+          mkdir -p "$OUT_DIR"
+          VER="${{ steps.meta.outputs.version_name }}"
+          APK_SRC="${GITHUB_WORKSPACE}/android/app/build/outputs/apk/release"
+
+          APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name "apksigner" | sort -V | tail -n 1)
+          echo "Using apksigner: ${APKSIGNER}"
+
+          CERT_REPORT="${OUT_DIR}/SIGNING_CERT_FINGERPRINTS.txt"
+          : > "$CERT_REPORT"
+
+          for apk in "${APK_SRC}"/*.apk; do
+            base=$(basename "$apk")
+            if [[ "$base" == *"arm64-v8a"* ]]; then
+              abi="arm64-v8a"
+            elif [[ "$base" == *"armeabi-v7a"* ]]; then
+              abi="armeabi-v7a"
+            elif [[ "$base" == *"x86_64"* ]]; then
+              abi="x86_64"
+            elif [[ "$base" == *"x86"* ]]; then
+              abi="x86"
+            elif [[ "$base" == *"universal"* ]]; then
+              abi="universal"
+            else
+              abi="${base%.apk}"
+            fi
+
+            dest="${OUT_DIR}/Somnia-${VER}-${abi}.apk"
+            cp "$apk" "$dest"
+
+            echo "=== Somnia-${VER}-${abi}.apk ===" >> "$CERT_REPORT"
+            "$APKSIGNER" verify --verbose --print-certs "$dest" >> "$CERT_REPORT"
+            echo "" >> "$CERT_REPORT"
+          done
+
+          cd "$OUT_DIR"
+          : > SHA256SUMS.txt
+          for f in Somnia-*.apk; do
+            sha256sum "$f" | tee "${f}.sha256" >> SHA256SUMS.txt
+          done
+
+          echo "=== Release Artifacts ==="
+          ls -lh "$OUT_DIR"
+          echo "=== SHA256SUMS.txt ==="
+          cat SHA256SUMS.txt
+
+      - name: Clean up keystore from runner
+        if: always()
+        run: rm -f "${GITHUB_WORKSPACE}/android/app/release-keystore.jks"
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: somnia-${{ steps.meta.outputs.tag_name }}-apks
+          path: release-artifacts/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag_name }}
+          name: Somnia ${{ steps.meta.outputs.tag_name }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          body: |
+            ## Somnia ${{ steps.meta.outputs.tag_name }} (versionCode ${{ steps.meta.outputs.version_code }})
+
+            ### APK Downloads by Architecture
+            - **`Somnia-${{ steps.meta.outputs.version_name }}-arm64-v8a.apk`** — Recommended for modern 64-bit Android phones (Galaxy S24, Pixel, etc.)
+            - **`Somnia-${{ steps.meta.outputs.version_name }}-armeabi-v7a.apk`** — Older 32-bit ARM Android devices
+            - **`Somnia-${{ steps.meta.outputs.version_name }}-x86_64.apk`** — 64-bit x86 tablets / emulators
+            - **`Somnia-${{ steps.meta.outputs.version_name }}-x86.apk`** — 32-bit x86 emulators
+            - **`Somnia-${{ steps.meta.outputs.version_name }}-universal.apk`** — Universal APK supporting all architectures
+
+            ### Verification & Signatures
+            - Per-APK SHA-256 checksums (`*.apk.sha256`) and combined **`SHA256SUMS.txt`**
+            - Verified APK signing certificate fingerprints in **`SIGNING_CERT_FINGERPRINTS.txt`** (`signing_mode: ${{ steps.signing.outputs.signing_mode }}`)
+          files: |
+            release-artifacts/*.apk
+            release-artifacts/*.apk.sha256
+            release-artifacts/SHA256SUMS.txt
+            release-artifacts/SIGNING_CERT_FINGERPRINTS.txt
