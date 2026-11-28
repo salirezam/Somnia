@@ -40,13 +40,27 @@ class LocalPersianG2pDiacritizer(private val modelsRootDir: File) {
         encoderFile.exists() && encoderFile.length() > 500_000L &&
             decoderFile.exists() && decoderFile.length() > 500_000L
 
+    private fun verifyPinnedHashes(): Boolean {
+        val encOk = verifyFileSha256(encoderFile, PINNED_ENCODER_SHA256)
+        val decOk = verifyFileSha256(decoderFile, PINNED_DECODER_SHA256)
+        if (!encOk || !decOk) {
+            runCatching { encoderFile.delete() }
+            runCatching { decoderFile.delete() }
+            return false
+        }
+        return true
+    }
+
     suspend fun ensureReady(
         onStatus: ((String) -> Unit)? = null
     ): Boolean = withContext(Dispatchers.IO) {
-        if (!isModelDownloaded()) {
+        if (!isModelDownloaded() || !verifyPinnedHashes()) {
             modelDir.mkdirs()
             onStatus?.invoke("downloading_g2p")
             if (!downloadAndUnzipBundle(ONNX_BUNDLE_URL, modelDir)) {
+                return@withContext false
+            }
+            if (!verifyPinnedHashes()) {
                 return@withContext false
             }
         }
@@ -247,11 +261,16 @@ class LocalPersianG2pDiacritizer(private val modelsRootDir: File) {
     }
 
     private fun downloadAndUnzipBundle(urlStr: String, destDir: File): Boolean {
+        val maxZipBytes = 30L * 1024L * 1024L       // 30 MB compressed cap
+        val maxUncompressed = 40L * 1024L * 1024L   // 40 MB uncompressed cap
         val tmpZip = File(destDir, "persian_g2p_tiny_onnx.zip.tmp")
         return try {
             var currentUrl = urlStr
             var conn: HttpURLConnection? = null
             for (redirect in 0..5) {
+                if (!com.salirezam.somnia.update.AppUpdateManager.isAllowedDownloadUrl(currentUrl)) {
+                    return false
+                }
                 val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 20_000
                     readTimeout = 120_000
@@ -263,32 +282,58 @@ class LocalPersianG2pDiacritizer(private val modelsRootDir: File) {
                 if (code in listOf(301, 302, 303, 307, 308)) {
                     val loc = c.getHeaderField("Location") ?: return false
                     c.disconnect()
-                    currentUrl = if (loc.startsWith("http")) loc else URL(URL(currentUrl), loc).toString()
+                    currentUrl = if (loc.startsWith("http", ignoreCase = true)) loc else URL(URL(currentUrl), loc).toString()
                     continue
                 }
                 conn = c
                 break
             }
             val activeConn = conn ?: return false
-            if (activeConn.responseCode !in 200..299) {
+            if (activeConn.responseCode !in 200..299 || activeConn.contentLengthLong > maxZipBytes) {
                 activeConn.disconnect()
                 return false
             }
+            val dlBuf = ByteArray(32_768)
+            var dlTotal = 0L
             activeConn.inputStream.use { input ->
-                tmpZip.outputStream().use { output -> input.copyTo(output, bufferSize = 32_768) }
+                tmpZip.outputStream().use { output ->
+                    while (true) {
+                        val read = input.read(dlBuf)
+                        if (read <= 0) break
+                        dlTotal += read
+                        if (dlTotal > maxZipBytes) throw SecurityException("G2P bundle exceeds 30 MB limit")
+                        output.write(dlBuf, 0, read)
+                    }
+                }
             }
             activeConn.disconnect()
 
             val canonicalRoot = destDir.canonicalPath
+            val seenNames = HashSet<String>()
+            var totalOut = 0L
             ZipInputStream(tmpZip.inputStream().buffered()).use { zis ->
                 var entry = zis.nextEntry
+                var entries = 0
                 while (entry != null) {
+                    entries++
+                    if (entries > 16) throw SecurityException("Too many entries in G2P bundle")
                     if (!entry.isDirectory) {
                         val name = File(entry.name).name
                         if (name == "encoder_int8.onnx" || name == "decoder_int8.onnx") {
+                            if (!seenNames.add(name)) throw SecurityException("Duplicate entry: $name")
                             val outFile = File(destDir, name)
                             if (outFile.canonicalPath.startsWith(canonicalRoot)) {
-                                outFile.outputStream().use { out -> zis.copyTo(out) }
+                                outFile.outputStream().use { out ->
+                                    while (true) {
+                                        val read = zis.read(dlBuf)
+                                        if (read <= 0) break
+                                        totalOut += read
+                                        if (totalOut > maxUncompressed) {
+                                            throw SecurityException("G2P bundle exceeds 40 MB uncompressed limit")
+                                        }
+                                        out.write(dlBuf, 0, read)
+                                    }
+                                }
                             }
                         }
                     }
@@ -307,6 +352,27 @@ class LocalPersianG2pDiacritizer(private val modelsRootDir: File) {
     companion object {
         const val ONNX_BUNDLE_URL =
             "https://github.com/salirezam/Somnia/releases/download/assets-persian-g2p-v1/persian_g2p_tiny_onnx.zip"
+        const val PINNED_ENCODER_SHA256 =
+            "18fd3b5717242ae66a934b56d56c781ab836ed47cf2c18e63348468d1247687a"
+        const val PINNED_DECODER_SHA256 =
+            "266fa1f33d911bb769c886157f44d6e732e42b55baf77653eea0153302296a87"
+
+        internal fun verifyFileSha256(file: File, expectedHex: String): Boolean {
+            if (!file.exists() || !file.isFile) return false
+            return runCatching {
+                val md = java.security.MessageDigest.getInstance("SHA-256")
+                val buf = ByteArray(32_768)
+                file.inputStream().use { input ->
+                    while (true) {
+                        val r = input.read(buf)
+                        if (r <= 0) break
+                        md.update(buf, 0, r)
+                    }
+                }
+                val actual = md.digest().joinToString("") { "%02x".format(it) }
+                actual.equals(expectedHex, ignoreCase = true)
+            }.getOrDefault(false)
+        }
 
         private const val FATHA = '\u064E'
         private const val KASRA = '\u0650'

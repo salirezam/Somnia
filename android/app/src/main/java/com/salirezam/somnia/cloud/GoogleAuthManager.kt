@@ -131,9 +131,11 @@ class GoogleAuthManager(context: Context) {
         val client = GoogleSignIn.getClient(appContext, buildSignInOptions(includeDriveFileScope = true))
         try {
             suspendCancellableCoroutine { continuation ->
-                client.signOut().addOnCompleteListener {
-                    if (continuation.isActive) {
-                        continuation.resume(Unit)
+                client.revokeAccess().addOnCompleteListener {
+                    client.signOut().addOnCompleteListener {
+                        if (continuation.isActive) {
+                            continuation.resume(Unit)
+                        }
                     }
                 }
             }

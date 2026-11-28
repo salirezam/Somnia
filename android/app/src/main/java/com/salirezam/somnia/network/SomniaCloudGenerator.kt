@@ -608,7 +608,6 @@ class SomniaCloudGenerator(
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                     setRequestProperty("User-Agent", "Mozilla/5.0")
-                    setRequestProperty("X-Forwarded-For", randomIp)
                 }
                 postConn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
 
@@ -630,7 +629,6 @@ class SomniaCloudGenerator(
                     readTimeout = 90_000
                     setRequestProperty("Accept", "text/event-stream")
                     setRequestProperty("User-Agent", "Mozilla/5.0")
-                    setRequestProperty("X-Forwarded-For", randomIp)
                 }
                 if (sseConn.responseCode !in 200..299) {
                     lastCoverErrorDetail = "FLUX SSE HTTP ${sseConn.responseCode}"
@@ -2069,7 +2067,6 @@ class SomniaCloudGenerator(
             readTimeout = 30_000
             doOutput = true
             requestMethod = "POST"
-            setRequestProperty("X-Forwarded-For", forwardedIp)
             setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
         }
         conn.outputStream.use { out ->
@@ -2147,7 +2144,7 @@ class SomniaCloudGenerator(
     private fun postGradioCall(
         endpoint: String,
         payload: JSONObject,
-        forwardedIp: String,
+        forwardedIp: String = "",
         spaceUrl: String = baseUrl
     ): String? {
         val url = URL("$spaceUrl/gradio_api/call/$endpoint")
@@ -2156,7 +2153,6 @@ class SomniaCloudGenerator(
             readTimeout = 30_000
             doOutput = true
             requestMethod = "POST"
-            setRequestProperty("X-Forwarded-For", forwardedIp)
             setRequestProperty("Content-Type", "application/json")
         }
         conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
@@ -2168,16 +2164,16 @@ class SomniaCloudGenerator(
     private fun awaitGradioResultUrl(
         endpoint: String,
         eventId: String,
-        forwardedIp: String,
+        forwardedIp: String = "",
         spaceUrl: String = baseUrl,
         sseTimeoutMs: Int = 45_000
     ): String? {
+        val expectedHost = runCatching { URL(spaceUrl).host.lowercase() }.getOrNull()
         val url = URL("$spaceUrl/gradio_api/call/$endpoint/$eventId")
         val conn = (url.openConnection() as HttpURLConnection).apply {
             connectTimeout = 20_000
             readTimeout = sseTimeoutMs
             requestMethod = "GET"
-            setRequestProperty("X-Forwarded-For", forwardedIp)
             setRequestProperty("Accept", "text/event-stream")
         }
         if (conn.responseCode !in 200..299) return null
@@ -2195,9 +2191,14 @@ class SomniaCloudGenerator(
                         val arr = JSONArray(dataStr)
                         val fileObj = arr.optJSONObject(0) ?: return null
                         val directUrl = fileObj.optString("url", "")
-                        if (directUrl.startsWith("http")) return directUrl
+                        if (directUrl.startsWith("https://", ignoreCase = true)) {
+                            val resultHost = runCatching { URL(directUrl).host.lowercase() }.getOrNull()
+                            if (expectedHost != null && resultHost == expectedHost) {
+                                return directUrl
+                            }
+                        }
                         val serverPath = fileObj.optString("path", "")
-                        if (serverPath.isNotEmpty()) {
+                        if (serverPath.isNotEmpty() && !serverPath.contains("..")) {
                             return "$spaceUrl/gradio_api/file=$serverPath"
                         }
                         return null
@@ -2210,15 +2211,29 @@ class SomniaCloudGenerator(
         return null
     }
 
-    private fun downloadFile(fileUrl: String, destFile: File): Boolean {
+    private fun downloadFile(fileUrl: String, destFile: File, maxBytes: Long = 100L * 1024L * 1024L): Boolean {
         val conn = (URL(fileUrl).openConnection() as HttpURLConnection).apply {
             connectTimeout = 30_000
             readTimeout = 120_000
             requestMethod = "GET"
         }
         if (conn.responseCode !in 200..299) return false
+        if (conn.contentLengthLong > maxBytes) return false
+        val buffer = ByteArray(16_384)
+        var total = 0L
         conn.inputStream.use { input ->
-            destFile.outputStream().use { output -> input.copyTo(output) }
+            destFile.outputStream().use { output ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    total += read
+                    if (total > maxBytes) {
+                        runCatching { destFile.delete() }
+                        return false
+                    }
+                    output.write(buffer, 0, read)
+                }
+            }
         }
         return destFile.exists() && destFile.length() > 512
     }

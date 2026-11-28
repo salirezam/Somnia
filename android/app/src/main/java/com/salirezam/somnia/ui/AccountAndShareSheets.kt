@@ -629,12 +629,16 @@ fun ShareStoryDialog(
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))
+                var confirmPublicDriveStory by remember { mutableStateOf(false) }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .border(1.dp, if (isSignedIn) colors.accent else colors.divider, RoundedCornerShape(12.dp))
-                        .clickable { onShareViaDriveLink(chosenVoices) }
+                        .clickable {
+                            if (isSignedIn) confirmPublicDriveStory = true
+                            else onShareViaDriveLink(chosenVoices)
+                        }
                         .padding(vertical = 10.dp, horizontal = 12.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -656,6 +660,42 @@ fun ShareStoryDialog(
                             color = if (isSignedIn) colors.accent else colors.textSecondary
                         )
                     }
+                }
+                if (confirmPublicDriveStory) {
+                    AlertDialog(
+                        onDismissRequest = { confirmPublicDriveStory = false },
+                        containerColor = colors.surface,
+                        title = {
+                            Text(
+                                text = if (isFa) "هشدار حریم خصوصی لینک عمومی" else "Public Drive Link Warning",
+                                color = colors.textPrimary
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = if (isFa) {
+                                    "با ساخت لینک Google Drive، هر کسی که این لینک را داشته باشد می‌تواند فایل قصه و صداهای ضبط‌شده همراه آن را دانلود کند. ادامه می‌دهید؟"
+                                } else {
+                                    "Anyone with this Google Drive link will be able to download this story and any bundled voice recordings. Continue?"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                confirmPublicDriveStory = false
+                                onShareViaDriveLink(chosenVoices)
+                            }) {
+                                Text(if (isFa) "بله، لینک ساخته شود" else "Create Public Link", color = colors.accent)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { confirmPublicDriveStory = false }) {
+                                Text(if (isFa) "انصراف" else "Cancel", color = colors.textSecondary)
+                            }
+                        }
+                    )
                 }
             }
         },
@@ -735,12 +775,16 @@ fun ShareVoiceDialog(
                     }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
+                var confirmPublicDriveVoice by remember { mutableStateOf(false) }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .border(1.dp, if (isSignedIn) colors.accent else colors.divider, RoundedCornerShape(12.dp))
-                        .clickable(onClick = onShareViaDriveLink)
+                        .clickable {
+                            if (isSignedIn) confirmPublicDriveVoice = true
+                            else onShareViaDriveLink()
+                        }
                         .padding(vertical = 10.dp, horizontal = 12.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -762,6 +806,42 @@ fun ShareVoiceDialog(
                             color = if (isSignedIn) colors.accent else colors.textSecondary
                         )
                     }
+                }
+                if (confirmPublicDriveVoice) {
+                    AlertDialog(
+                        onDismissRequest = { confirmPublicDriveVoice = false },
+                        containerColor = colors.surface,
+                        title = {
+                            Text(
+                                text = if (isFa) "هشدار حریم خصوصی لینک عمومی" else "Public Drive Link Warning",
+                                color = colors.textPrimary
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = if (isFa) {
+                                    "با ساخت لینک Google Drive، هر کسی که این لینک را داشته باشد می‌تواند نمونه صدای ضبط‌شده شما را دانلود کند. ادامه می‌دهید؟"
+                                } else {
+                                    "Anyone with this Google Drive link will be able to download the voice recordings in this file. Continue?"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                confirmPublicDriveVoice = false
+                                onShareViaDriveLink()
+                            }) {
+                                Text(if (isFa) "بله، لینک ساخته شود" else "Create Public Link", color = colors.accent)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { confirmPublicDriveVoice = false }) {
+                                Text(if (isFa) "انصراف" else "Cancel", color = colors.textSecondary)
+                            }
+                        }
+                    )
                 }
             }
         },

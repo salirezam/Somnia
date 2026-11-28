@@ -717,27 +717,64 @@ class LocalCillaMiniEngine(
     }
 
     /**
-     * Downloads a zipped Cilla-Mini ONNX bundle from a user-provided URL and extracts it into modelsDir.
+     * Downloads a zipped Cilla-Mini ONNX bundle over HTTPS from a user-provided URL and extracts it safely into modelsDir.
      */
     suspend fun downloadAndExtractBundle(bundleUrl: String): Result<CillaModelStatus> = withContext(Dispatchers.IO) {
         val trimmed = bundleUrl.trim()
-        if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
-            return@withContext Result.failure(IllegalArgumentException("Invalid bundle URL"))
+        if (!trimmed.startsWith("https://", ignoreCase = true)) {
+            return@withContext Result.failure(SecurityException("Only HTTPS URLs are allowed for ONNX model bundles"))
         }
+        val maxBundleBytes = 250L * 1024L * 1024L // 250 MB download cap
         val tmpZip = File(modelsDir, "cilla_bundle_download.zip.tmp")
         try {
             modelsDir.mkdirs()
-            val conn = (URL(trimmed).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 20_000
-                readTimeout = 180_000
-                instanceFollowRedirects = true
+            var currentUrl = trimmed
+            var conn: HttpURLConnection? = null
+            for (redirect in 0..5) {
+                if (!currentUrl.startsWith("https://", ignoreCase = true)) {
+                    return@withContext Result.failure(SecurityException("Blocked non-HTTPS redirect for model bundle"))
+                }
+                val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 20_000
+                    readTimeout = 180_000
+                    instanceFollowRedirects = false
+                }
+                val code = c.responseCode
+                if (code in listOf(301, 302, 303, 307, 308)) {
+                    val loc = c.getHeaderField("Location") ?: break
+                    c.disconnect()
+                    currentUrl = if (loc.startsWith("http", ignoreCase = true)) loc else URL(URL(currentUrl), loc).toString()
+                    continue
+                }
+                conn = c
+                break
             }
-            if (conn.responseCode !in 200..299) {
-                return@withContext Result.failure(IllegalStateException("HTTP ${conn.responseCode}"))
+            val activeConn = conn ?: return@withContext Result.failure(IllegalStateException("Connection failed"))
+            if (activeConn.responseCode !in 200..299) {
+                val code = activeConn.responseCode
+                activeConn.disconnect()
+                return@withContext Result.failure(IllegalStateException("HTTP $code"))
             }
-            conn.inputStream.use { input ->
-                FileOutputStream(tmpZip).use { out -> input.copyTo(out) }
+            if (activeConn.contentLengthLong > maxBundleBytes) {
+                activeConn.disconnect()
+                return@withContext Result.failure(SecurityException("Model bundle exceeds 250 MB limit"))
             }
+            val buffer = ByteArray(32_768)
+            var totalRead = 0L
+            activeConn.inputStream.use { input ->
+                FileOutputStream(tmpZip).use { out ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        totalRead += read
+                        if (totalRead > maxBundleBytes) {
+                            throw SecurityException("Model bundle download exceeded 250 MB limit")
+                        }
+                        out.write(buffer, 0, read)
+                    }
+                }
+            }
+            activeConn.disconnect()
             val extracted = extractZipIntoModelsDir(tmpZip)
             tmpZip.delete()
             close() // force reload on next synthesis
@@ -756,14 +793,38 @@ class LocalCillaMiniEngine(
 
     fun extractZipIntoModelsDir(zipFile: File): CillaModelStatus {
         modelsDir.mkdirs()
+        val maxEntries = 64
+        val maxTotalBytes = 300L * 1024L * 1024L // 300 MB uncompressed cap
+        val seenNames = HashSet<String>()
+        var entryCount = 0
+        var totalUncompressed = 0L
+        val buffer = ByteArray(32_768)
+
         ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
+                entryCount++
+                if (entryCount > maxEntries) {
+                    throw SecurityException("Model ZIP exceeds entry count limit ($maxEntries)")
+                }
                 if (!entry.isDirectory) {
                     val fileName = File(entry.name).name
                     if (fileName in ALLOWED_IMPORT_FILES) {
+                        if (!seenNames.add(fileName)) {
+                            throw SecurityException("Duplicate model entry rejected: $fileName")
+                        }
                         val dest = File(modelsDir, fileName)
-                        FileOutputStream(dest).use { out -> zis.copyTo(out) }
+                        FileOutputStream(dest).use { out ->
+                            while (true) {
+                                val read = zis.read(buffer)
+                                if (read <= 0) break
+                                totalUncompressed += read
+                                if (totalUncompressed > maxTotalBytes) {
+                                    throw SecurityException("Model ZIP exceeds 300 MB uncompressed limit")
+                                }
+                                out.write(buffer, 0, read)
+                            }
+                        }
                     }
                 }
                 zis.closeEntry()

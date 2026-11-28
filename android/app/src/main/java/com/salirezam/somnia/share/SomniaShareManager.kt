@@ -619,13 +619,24 @@ class SomniaShareManager {
             existingVoiceIds: Set<String> = emptySet(),
             existingStoryIds: Set<String> = emptySet()
         ): ImportBundleResult {
+            val maxCompressedBytes = 200L * 1024L * 1024L // 200 MB compressed bundle cap
             val tmpFile = File.createTempFile("somnia_bundle_import_", ".zip", context.cacheDir)
             return try {
                 val inputStream = context.contentResolver.openInputStream(uri)
                     ?: throw IllegalStateException("Could not open selected bundle URI")
+                val buffer = ByteArray(16_384)
+                var totalRead = 0L
                 inputStream.use { input ->
                     FileOutputStream(tmpFile).use { output ->
-                        input.copyTo(output)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            totalRead += read
+                            if (totalRead > maxCompressedBytes) {
+                                throw SecurityException("Shared bundle exceeds 200 MB size limit")
+                            }
+                            output.write(buffer, 0, read)
+                        }
                     }
                 }
                 importBundle(
@@ -823,6 +834,9 @@ class SomniaShareManager {
         }
 
         private fun extractZipSafely(zipFile: File, destDir: File) {
+            val maxEntries = 500
+            val maxEntryBytes = 100L * 1024L * 1024L        // 100 MB per entry
+            val maxTotalBytes = 350L * 1024L * 1024L        // 350 MB total uncompressed
             val destCanonical = destDir.canonicalPath
             val destPrefix = if (destCanonical.endsWith(File.separator)) {
                 destCanonical
@@ -830,11 +844,23 @@ class SomniaShareManager {
                 destCanonical + File.separator
             }
 
+            val seenEntries = HashSet<String>()
+            var entryCount = 0
+            var totalUncompressed = 0L
+            val buffer = ByteArray(16_384)
+
             ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
                 var entry: ZipEntry? = zis.nextEntry
                 while (entry != null) {
+                    entryCount++
+                    if (entryCount > maxEntries) {
+                        throw SecurityException("ZIP archive exceeds maximum entry count ($maxEntries)")
+                    }
                     val name = entry.name
                     validateZipEntryName(name)
+                    if (!seenEntries.add(name)) {
+                        throw SecurityException("Duplicate ZIP entry rejected: $name")
+                    }
 
                     val outFile = File(destDir, name)
                     val outCanonical = outFile.canonicalPath
@@ -846,8 +872,21 @@ class SomniaShareManager {
                         outFile.mkdirs()
                     } else {
                         outFile.parentFile?.mkdirs()
+                        var entryBytes = 0L
                         BufferedOutputStream(FileOutputStream(outFile)).use { out ->
-                            zis.copyTo(out)
+                            while (true) {
+                                val read = zis.read(buffer)
+                                if (read <= 0) break
+                                entryBytes += read
+                                totalUncompressed += read
+                                if (entryBytes > maxEntryBytes) {
+                                    throw SecurityException("ZIP entry '$name' exceeds 100 MB limit")
+                                }
+                                if (totalUncompressed > maxTotalBytes) {
+                                    throw SecurityException("ZIP archive exceeds 350 MB uncompressed limit")
+                                }
+                                out.write(buffer, 0, read)
+                            }
                         }
                     }
                     zis.closeEntry()

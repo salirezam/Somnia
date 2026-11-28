@@ -41,20 +41,29 @@ class LocalPersianEzafeEngine(private val modelsRootDir: File) {
         onnxFile.exists() && onnxFile.length() > 1_000_000L &&
             tokenizerFile.exists() && tokenizerFile.length() > 100_000L
 
+    private fun verifyPinnedModelHash(): Boolean {
+        val ok = LocalPersianG2pDiacritizer.verifyFileSha256(onnxFile, PINNED_ONNX_SHA256)
+        if (!ok) runCatching { onnxFile.delete() }
+        return ok
+    }
+
     /**
-     * Ensures the quantized ALBERT Ezafe ONNX model & tokenizer are downloaded and loaded.
+     * Ensures the quantized ALBERT Ezafe ONNX model & tokenizer are downloaded, hash-verified, and loaded.
      */
     suspend fun ensureReady(
         onStatus: ((String) -> Unit)? = null
     ): Boolean = withContext(Dispatchers.IO) {
-        if (!isModelDownloaded()) {
+        if (!isModelDownloaded() || !verifyPinnedModelHash()) {
             modelDir.mkdirs()
             onStatus?.invoke("downloading_tokenizer")
-            if (!downloadFileAtomically(TOKENIZER_URL, tokenizerFile, minBytes = 100_000L)) {
+            if (!downloadFileAtomically(TOKENIZER_URL, tokenizerFile, minBytes = 100_000L, maxBytes = 10L * 1024L * 1024L)) {
                 return@withContext false
             }
             onStatus?.invoke("downloading_model")
-            if (!downloadFileAtomically(ONNX_MODEL_URL, onnxFile, minBytes = 1_000_000L)) {
+            if (!downloadFileAtomically(ONNX_MODEL_URL, onnxFile, minBytes = 1_000_000L, maxBytes = 60L * 1024L * 1024L)) {
+                return@withContext false
+            }
+            if (!verifyPinnedModelHash()) {
                 return@withContext false
             }
         }
@@ -208,12 +217,28 @@ class LocalPersianEzafeEngine(private val modelsRootDir: File) {
         ortSession = null
     }
 
-    private fun downloadFileAtomically(urlStr: String, destFile: File, minBytes: Long): Boolean {
+    private fun isAllowedHfUrl(urlStr: String): Boolean {
+        val parsed = runCatching { URL(urlStr.trim()) }.getOrNull() ?: return false
+        if (!parsed.protocol.equals("https", ignoreCase = true)) return false
+        val host = parsed.host.lowercase()
+        return host == "huggingface.co" ||
+            host.endsWith(".huggingface.co") ||
+            host.endsWith(".hf.co") ||
+            host.endsWith(".xethub.hf.co")
+    }
+
+    private fun downloadFileAtomically(
+        urlStr: String,
+        destFile: File,
+        minBytes: Long,
+        maxBytes: Long = 60L * 1024L * 1024L
+    ): Boolean {
         val tmpFile = File(destFile.parentFile, "${destFile.name}.tmp")
         return try {
             var currentUrl = urlStr
             var conn: HttpURLConnection? = null
             for (redirect in 0..5) {
+                if (!isAllowedHfUrl(currentUrl)) return false
                 val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 20_000
                     readTimeout = 120_000
@@ -225,20 +250,28 @@ class LocalPersianEzafeEngine(private val modelsRootDir: File) {
                 if (code in listOf(301, 302, 303, 307, 308)) {
                     val loc = c.getHeaderField("Location") ?: return false
                     c.disconnect()
-                    currentUrl = if (loc.startsWith("http")) loc else URL(URL(currentUrl), loc).toString()
+                    currentUrl = if (loc.startsWith("http", ignoreCase = true)) loc else URL(URL(currentUrl), loc).toString()
                     continue
                 }
                 conn = c
                 break
             }
             val activeConn = conn ?: return false
-            if (activeConn.responseCode !in 200..299) {
+            if (activeConn.responseCode !in 200..299 || activeConn.contentLengthLong > maxBytes) {
                 activeConn.disconnect()
                 return false
             }
+            val buf = ByteArray(32_768)
+            var total = 0L
             activeConn.inputStream.use { input ->
                 tmpFile.outputStream().use { output ->
-                    input.copyTo(output, bufferSize = 32_768)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        total += read
+                        if (total > maxBytes) throw SecurityException("Download exceeded $maxBytes byte limit")
+                        output.write(buf, 0, read)
+                    }
                 }
             }
             activeConn.disconnect()
@@ -256,10 +289,13 @@ class LocalPersianEzafeEngine(private val modelsRootDir: File) {
     }
 
     companion object {
+        private const val PINNED_HF_COMMIT = "e6614371c6cd93fca2ad2e192a978613a14d92d6"
         const val ONNX_MODEL_URL =
-            "https://huggingface.co/abreza/persian-ezafe-albert/resolve/main/quantized/model_quantized.onnx"
+            "https://huggingface.co/abreza/persian-ezafe-albert/resolve/$PINNED_HF_COMMIT/quantized/model_quantized.onnx"
         const val TOKENIZER_URL =
-            "https://huggingface.co/abreza/persian-ezafe-albert/resolve/main/quantized/tokenizer.json"
+            "https://huggingface.co/abreza/persian-ezafe-albert/resolve/$PINNED_HF_COMMIT/quantized/tokenizer.json"
+        const val PINNED_ONNX_SHA256 =
+            "0c9f87e3caf44b0e9c5fb631c7ca68846cbbcf42d1892e52b299e7ea957eb0b3"
 
         private const val MAX_SEQ_LEN = 510
         private const val KASRA = '\u0650'
