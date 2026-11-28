@@ -11,6 +11,7 @@ import com.salirezam.somnia.cloud.RemoteCheckResult
 import com.salirezam.somnia.data.SomniaStorage
 import com.salirezam.somnia.local.CillaModelStatus
 import com.salirezam.somnia.local.LocalCillaMiniEngine
+import com.salirezam.somnia.local.LocalPersianEzafeEngine
 import com.salirezam.somnia.model.CoverEngine
 import com.salirezam.somnia.model.DriveConflictPrompt
 import com.salirezam.somnia.model.DriveRestoreMode
@@ -133,6 +134,7 @@ class SomniaViewModel : ViewModel() {
     private var storage: SomniaStorage? = null
     private val cloudGenerator = SomniaCloudGenerator()
     private var localCillaEngine: LocalCillaMiniEngine? = null
+    private var localEzafeEngine: LocalPersianEzafeEngine? = null
     private var googleAuthManager: GoogleAuthManager? = null
     private var driveBackupEngine: DriveBackupEngine? = null
     private var shareManager: SomniaShareManager? = null
@@ -178,6 +180,9 @@ class SomniaViewModel : ViewModel() {
             voiceCacheDir = somniaStorage.cillaVoiceCacheDir
         )
         localCillaEngine = cillaEngine
+        localEzafeEngine = LocalPersianEzafeEngine(
+            modelsRootDir = somniaStorage.cillaModelsDir.parentFile ?: somniaStorage.cillaModelsDir
+        )
         _state.update { it.copy(cillaModelStatus = cillaEngine.inspectStatus()) }
         // Ensure every story has all 4 scenes and generate all missing scene covers first
         viewModelScope.launch {
@@ -1175,8 +1180,39 @@ class SomniaViewModel : ViewModel() {
         val cancelToken = CancellationToken()
         val job = viewModelScope.launch {
             try {
-                val vocalized = PersianVocalizer.vocalizePersianText(story.text, geminiApiKey.trim())
+                val isFa = _state.value.uiLanguage == StoryLanguage.FA
+                val ezafeEngine = localEzafeEngine
+                val vocalized = if (ezafeEngine != null) {
+                    ezafeEngine.applyPersianEzafe(story.text) { status ->
+                        val statusMsg = when (status) {
+                            "downloading_tokenizer", "downloading_model" ->
+                                if (isFa) "در حال دانلود مدل فارسی ALBERT (۳۸ مگابایت، فقط یک بار)..."
+                                else "Downloading Persian Ezafe ALBERT model (38 MB, one-time)..."
+                            "running" ->
+                                if (isFa) "در حال تحلیل کسره اضافه با مدل فارسی ALBERT..."
+                                else "Analyzing Persian Ezafe with on-device ALBERT model..."
+                            else -> null
+                        }
+                        if (statusMsg != null) {
+                            _state.update { it.copy(lastGenerationMessage = statusMsg) }
+                        }
+                    }
+                } else {
+                    null
+                }
                 if (cancelToken.isCancelled) return@launch
+                if (vocalized.isNullOrBlank()) {
+                    _state.update {
+                        it.copy(
+                            lastGenerationMessage = if (isFa) {
+                                "دانلود یا اجرای مدل فارسی ALBERT ناموفق بود. برای دانلود یک‌باره (۳۸ مگابایت) اتصال اینترنت را بررسی کنید."
+                            } else {
+                                "Could not download or run Persian Ezafe ALBERT model. Check internet for the one-time 38 MB download."
+                            }
+                        )
+                    }
+                    return@launch
+                }
                 updateStoryById(storyId) { s ->
                     val existingCoverPaths = s.scenes.associate { sc -> sc.index to sc.localImagePath }
                     val updatedScenes = buildStoryScenes(s.title, vocalized, s.illustration.motif).map { sc ->
@@ -1188,7 +1224,6 @@ class SomniaViewModel : ViewModel() {
                     )
                 }
 
-                val isFa = _state.value.uiLanguage == StoryLanguage.FA
                 if (alsoRegenerateVoice) {
                     val ok = generateStoryVoicesInternal(
                         somniaStorage = somniaStorage,
@@ -1201,18 +1236,18 @@ class SomniaViewModel : ViewModel() {
                     if (cancelToken.isCancelled) return@launch
                     val engineName = voiceEngine.displayName(_state.value.uiLanguage)
                     val msg = if (ok) {
-                        if (isFa) "متن قصه با سرویس هوش مصنوعی گوگل اعراب‌گذاری شد و صدای قصه با «$engineName» بازسازی شد."
-                        else "Story vocalized with Google AI diacritics and audio regenerated via \"$engineName\"."
+                        if (isFa) "کسره اضافه با مدل فارسی ALBERT اعمال شد و صدای قصه با «$engineName» بازسازی شد."
+                        else "Persian Ezafe applied via on-device ALBERT model and audio regenerated with \"$engineName\"."
                     } else {
-                        if (isFa) "متن قصه اعراب‌گذاری شد، اما موتور «$engineName» برای بازسازی صدا پاسخ نداد."
-                        else "Story text vocalized with diacritics, but voice engine \"$engineName\" did not respond."
+                        if (isFa) "کسره اضافه با مدل فارسی ALBERT اعمال شد، اما موتور «$engineName» پاسخ نداد."
+                        else "Persian Ezafe applied via ALBERT model, but voice engine \"$engineName\" did not respond."
                     }
                     _state.update { it.copy(lastGenerationMessage = msg) }
                 } else {
                     val msg = if (isFa) {
-                        "اعراب‌گذاری هوشمند متن فارسی (حرکت‌گذاری گوگل) انجام شد."
+                        "اعراب‌گذاری کسره اضافه با مدل فارسی ALBERT (آفلاین، ۹۸.۷٪ دقت) انجام شد."
                     } else {
-                        "Persian diacritics (Google AI vocalization) applied to story text."
+                        "Persian Ezafe diacritics applied with on-device ALBERT model (98.7% F1)."
                     }
                     _state.update { it.copy(lastGenerationMessage = msg) }
                 }
@@ -1243,8 +1278,22 @@ class SomniaViewModel : ViewModel() {
         }
         viewModelScope.launch {
             try {
-                val vocalized = PersianVocalizer.vocalizePersianText(rawText, geminiApiKey.trim())
-                onResult(vocalized)
+                val ezafeEngine = localEzafeEngine
+                val vocalized = ezafeEngine?.applyPersianEzafe(rawText)
+                if (!vocalized.isNullOrBlank()) {
+                    onResult(vocalized)
+                } else {
+                    val isFa = _state.value.uiLanguage == StoryLanguage.FA
+                    _state.update {
+                        it.copy(
+                            lastGenerationMessage = if (isFa) {
+                                "دانلود مدل فارسی ALBERT (۳۸ مگابایت، یک‌باره) ناموفق بود. اتصال اینترنت را بررسی کنید."
+                            } else {
+                                "Could not download Persian Ezafe ALBERT model (38 MB one-time). Check your internet connection."
+                            }
+                        )
+                    }
+                }
             } finally {
                 _state.update { it.copy(isVocalizingText = false) }
             }

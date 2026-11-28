@@ -1621,7 +1621,7 @@ private fun NowPlayingSheet(
                             },
                             text = {
                                 Text(
-                                    text = if (isFa) "اعراب‌گذاری هوشمند متن (Google AI)" else "Smart Persian Diacritics (Google AI)",
+                                    text = if (isFa) "اعراب‌گذاری کسره اضافه (مدل فارسی ALBERT)" else "Smart Persian Ezafe (ALBERT)",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.textPrimary
                                 )
@@ -2123,7 +2123,7 @@ private fun NowPlayingSheet(
             RegenerateConfirmTarget.VOICE ->
                 if (isFa) "انتخاب موتور و صدا برای ساخت مجدد" else "Choose voice engine & narrators"
             RegenerateConfirmTarget.VOCALIZE ->
-                if (isFa) "تأیید اعراب‌گذاری هوشمند متن (Google AI)" else "Confirm Persian AI Vocalization"
+                if (isFa) "اعراب‌گذاری هوشمند فارسی (مدل ALBERT)" else "Smart Persian Ezafe (ALBERT Model)"
         }
 
         AlertDialog(
