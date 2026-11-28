@@ -28,6 +28,7 @@ import java.io.File
 class SomniaStorage(private val context: Context) {
     val filesDir: File get() = context.filesDir
     private val stateFile = File(context.filesDir, "somnia_state.json")
+    private val secretStore = SecretStore(File(context.filesDir, "somnia_secrets.enc"))
     val voicesDir = File(context.filesDir, "voices").apply { mkdirs() }
     val audioDir = File(context.filesDir, "audio").apply { mkdirs() }
     val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
@@ -163,19 +164,28 @@ class SomniaStorage(private val context: Context) {
             val playlists = parsePlaylists(root.optJSONArray("playlists"))
             val voiceEngine = VoiceEngine.fromKey(root.optString("selectedVoiceEngine", VoiceEngine.OMNIVOICE.key))
             val coverEngine = CoverEngine.fromKey(root.optString("selectedCoverEngine", CoverEngine.SOMNIA_CARTOON.key))
-            val geminiKey = root.optString("geminiApiKey", "")
+            val encryptedSecrets = secretStore.load()
+            val legacyGeminiKey = root.optString("geminiApiKey", "")
+            val legacyCfAccountId = root.optString("cloudflareAccountId", "")
+            val legacyCfApiToken = root.optString("cloudflareApiToken", "")
+            val hasLegacyPlaintext = legacyGeminiKey.isNotBlank() ||
+                legacyCfAccountId.isNotBlank() ||
+                legacyCfApiToken.isNotBlank()
+
+            val geminiKey = encryptedSecrets.geminiApiKey.ifBlank { legacyGeminiKey }
+            val cfAccountId = encryptedSecrets.cloudflareAccountId.ifBlank { legacyCfAccountId }
+            val cfApiToken = encryptedSecrets.cloudflareApiToken.ifBlank { legacyCfApiToken }
+
             val raaviUrl = root.optString("raaviServerUrl", "")
             val raaviTimeout = root.optInt("raaviTimeoutSeconds", 300).coerceIn(10, 3600)
             val cillaBundleUrl = root.optString("cillaModelBundleUrl", "")
-            val cfAccountId = root.optString("cloudflareAccountId", "")
-            val cfApiToken = root.optString("cloudflareApiToken", "")
             val driveBackupEnabled = root.optBoolean("driveBackupEnabled", false)
             val includeApiKeysInBackup = root.optBoolean("includeApiKeysInBackup", false)
             val hasPendingCloudSync = root.optBoolean("hasPendingCloudSync", false)
             val lastDriveSyncAtMs = root.optLong("lastDriveSyncAtMs", 0L)
 
             val defaultState = SomniaUiState()
-            defaultState.copy(
+            val loadedState = defaultState.copy(
                 uiLanguage = uiLang,
                 themeMode = themeMode,
                 voices = voices.ifEmpty { defaultState.voices },
@@ -196,6 +206,11 @@ class SomniaStorage(private val context: Context) {
                 hasPendingCloudSync = hasPendingCloudSync,
                 lastDriveSyncAtMs = lastDriveSyncAtMs
             )
+            // Migrate any legacy plaintext keys into Android Keystore-encrypted SecretStore and scrub somnia_state.json
+            if (hasLegacyPlaintext) {
+                save(loadedState)
+            }
+            loadedState
         } catch (_: Exception) {
             null
         }
@@ -203,6 +218,14 @@ class SomniaStorage(private val context: Context) {
 
     fun save(state: SomniaUiState) {
         try {
+            // Persist sensitive API keys exclusively in Android Keystore-backed AES-256-GCM SecretStore
+            secretStore.save(
+                StoredSecrets(
+                    geminiApiKey = state.geminiApiKey,
+                    cloudflareAccountId = state.cloudflareAccountId,
+                    cloudflareApiToken = state.cloudflareApiToken
+                )
+            )
             val root = JSONObject().apply {
                 put("uiLanguage", state.uiLanguage.name)
                 put("themeMode", state.themeMode.name)
@@ -210,12 +233,9 @@ class SomniaStorage(private val context: Context) {
                 put("activeVoiceId", state.activeVoiceId)
                 put("selectedVoiceEngine", state.selectedVoiceEngine.key)
                 put("selectedCoverEngine", state.selectedCoverEngine.key)
-                put("geminiApiKey", state.geminiApiKey)
                 put("raaviServerUrl", state.raaviServerUrl)
                 put("raaviTimeoutSeconds", state.raaviTimeoutSeconds)
                 put("cillaModelBundleUrl", state.cillaModelBundleUrl)
-                put("cloudflareAccountId", state.cloudflareAccountId)
-                put("cloudflareApiToken", state.cloudflareApiToken)
                 put("driveBackupEnabled", state.driveBackupEnabled)
                 put("includeApiKeysInBackup", state.includeApiKeysInBackup)
                 put("hasPendingCloudSync", state.hasPendingCloudSync)

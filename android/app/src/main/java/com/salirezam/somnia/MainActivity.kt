@@ -229,11 +229,21 @@ class MainActivity : ComponentActivity() {
         handleIncomingShareIntent(intent)
     }
 
+    private var lastHandledShareUri: String? = null
+
     private fun handleIncomingShareIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_VIEW) {
-            val uri = intent.data ?: return
-            viewModel.importSharedBundleFromUri(applicationContext, uri)
-        }
+        if (intent == null) return
+        // Ignore re-delivered intents when reopening from Android Recents
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
+        if (intent.action != Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        // Strictly reject file:// and any non-content:// scheme
+        if (!uri.scheme.equals("content", ignoreCase = true)) return
+        val uriKey = uri.toString()
+        if (uriKey == lastHandledShareUri) return
+        lastHandledShareUri = uriKey
+        // Stage preview and ask user to confirm before importing anything
+        viewModel.stageIncomingBundleForConfirmation(applicationContext, uri)
     }
 
     private fun isOnline(cm: ConnectivityManager?): Boolean {

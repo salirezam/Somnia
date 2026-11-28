@@ -686,6 +686,81 @@ fun SomniaApp(
             }
         }
 
+        val pendingBundle = state.pendingIncomingBundle
+        if (pendingBundle != null) {
+            val isFaUi = state.uiLanguage == StoryLanguage.FA
+            val sizeLabel = if (pendingBundle.sizeBytes > 0L) {
+                String.format("%.1f MB", pendingBundle.sizeBytes / 1_048_576f)
+            } else ""
+            val kindLabel = if (pendingBundle.type == com.salirezam.somnia.model.ShareBundleType.STORY) {
+                if (isFaUi) "قصه اشتراکی" else "Shared Story"
+            } else {
+                if (isFaUi) "صدای اشتراکی" else "Shared Voice"
+            }
+            AlertDialog(
+                onDismissRequest = viewModel::dismissPendingBundleImport,
+                containerColor = colors.surface,
+                title = {
+                    Text(
+                        text = if (isFaUi) "وارد کردن $kindLabel؟" else "Import $kindLabel?",
+                        color = colors.textPrimary
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = if (isFaUi) "عنوان: ${pendingBundle.title}" else "Title: ${pendingBundle.title}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textPrimary
+                        )
+                        if (pendingBundle.type == com.salirezam.somnia.model.ShareBundleType.STORY) {
+                            Text(
+                                text = if (isFaUi) {
+                                    "تعداد صداهای همراه: ${pendingBundle.voiceCount.toLocalizedDigits(state.uiLanguage)}"
+                                } else {
+                                    "Bundled voices: ${pendingBundle.voiceCount}"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                        if (sizeLabel.isNotEmpty()) {
+                            Text(
+                                text = if (isFaUi) "حجم فایل: $sizeLabel" else "File size: $sizeLabel",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                        Text(
+                            text = if (isFaUi) {
+                                "فقط فایل‌هایی را وارد کنید که از افراد مورد اعتماد دریافت کرده‌اید."
+                            } else {
+                                "Only import bundles received from people you trust."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { viewModel.confirmPendingBundleImport(context) }) {
+                        Text(
+                            text = if (isFaUi) "وارد کردن" else "Import",
+                            color = colors.accent
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = viewModel::dismissPendingBundleImport) {
+                        Text(
+                            text = if (isFaUi) "انصراف" else "Cancel",
+                            color = colors.textSecondary
+                        )
+                    }
+                }
+            )
+        }
+
         if (isAboutSheetOpen) {
             ModalBottomSheet(
                 onDismissRequest = { isAboutSheetOpen = false },

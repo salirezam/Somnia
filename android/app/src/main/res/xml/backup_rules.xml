@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="file" path="somnia_state.json" />
+    <exclude domain="file" path="somnia_secrets.enc" />
+    <exclude domain="file" path="voices/" />
+    <exclude domain="file" path="audio/" />
+</full-backup-content>

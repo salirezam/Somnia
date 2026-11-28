@@ -62,6 +62,17 @@ class SomniaShareManager {
     ): ImportBundleResult =
         Companion.importBundleFromUri(context, uri, targetFilesDir, existingVoiceIds, existingStoryIds)
 
+    data class BundleImportPreview(
+        val uri: Uri,
+        val type: ShareBundleType,
+        val title: String,
+        val voiceCount: Int,
+        val sizeBytes: Long
+    )
+
+    fun peekBundleFromUri(context: Context, uri: Uri): BundleImportPreview =
+        Companion.peekBundleFromUri(context, uri)
+
     fun createShareIntent(
         context: Context,
         result: ShareBundleResult,
@@ -274,6 +285,73 @@ class SomniaShareManager {
                 includedCoversCount = includedCoversCount,
                 includedAudioCount = includedAudioCount
             )
+        }
+
+        /**
+         * Inspects ONLY `manifest.json` inside a `content://` bundle URI without writing any files
+         * to disk, so the UI can show an explicit confirmation dialog before importing.
+         */
+        fun peekBundleFromUri(context: Context, uri: Uri): BundleImportPreview {
+            if (!uri.scheme.equals("content", ignoreCase = true)) {
+                throw SecurityException("Only content:// URIs are allowed for bundle import")
+            }
+            var sizeBytes = 0L
+            runCatching {
+                context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) sizeBytes = c.getLong(0).coerceAtLeast(0L)
+                }
+            }
+            context.contentResolver.openInputStream(uri)?.use { rawIn ->
+                java.util.zip.ZipInputStream(rawIn.buffered()).use { zis ->
+                    var entry = zis.nextEntry
+                    var scanned = 0
+                    while (entry != null && scanned < 256) {
+                        scanned++
+                        if (!entry.isDirectory && entry.name == MANIFEST_ENTRY) {
+                            val out = java.io.ByteArrayOutputStream()
+                            val buf = ByteArray(8192)
+                            var total = 0
+                            while (true) {
+                                val r = zis.read(buf)
+                                if (r <= 0) break
+                                total += r
+                                if (total > MAX_MANIFEST_BYTES) {
+                                    throw IllegalArgumentException("Bundle manifest exceeds size limit")
+                                }
+                                out.write(buf, 0, r)
+                            }
+                            val manifest = JSONObject(out.toString(Charsets.UTF_8.name()))
+                            val fmt = manifest.optInt("formatVersion", -1)
+                            if (fmt != FORMAT_VERSION) {
+                                throw IllegalArgumentException("Unsupported bundle formatVersion: $fmt")
+                            }
+                            val type = when (manifest.optString("bundleType", "").uppercase(Locale.US)) {
+                                ShareBundleType.VOICE.name -> ShareBundleType.VOICE
+                                ShareBundleType.STORY.name -> ShareBundleType.STORY
+                                else -> throw IllegalArgumentException("Unsupported bundleType")
+                            }
+                            return when (type) {
+                                ShareBundleType.VOICE -> {
+                                    val v = manifest.optJSONObject("voice")
+                                        ?: throw IllegalArgumentException("Missing voice object")
+                                    val title = v.optString("nameEn", "").ifBlank { v.optString("nameFa", "Voice") }
+                                    BundleImportPreview(uri, type, title, voiceCount = 1, sizeBytes = sizeBytes)
+                                }
+                                ShareBundleType.STORY -> {
+                                    val s = manifest.optJSONObject("story")
+                                        ?: throw IllegalArgumentException("Missing story object")
+                                    val title = s.optString("title", "").ifBlank { "Untitled Story" }
+                                    val vCount = manifest.optJSONArray("voices")?.length() ?: 0
+                                    BundleImportPreview(uri, type, title, voiceCount = vCount, sizeBytes = sizeBytes)
+                                }
+                            }
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+                }
+            } ?: throw IllegalArgumentException("Could not open bundle URI")
+            throw IllegalArgumentException("Invalid Somnia bundle: missing $MANIFEST_ENTRY")
         }
 
         fun importBundle(

@@ -107,7 +107,8 @@ data class SomniaUiState(
     val driveConflictPrompt: DriveConflictPrompt? = null,
     val isAccountSheetOpen: Boolean = false,
     val sharingStory: Story? = null,
-    val sharingVoice: VoiceProfile? = null
+    val sharingVoice: VoiceProfile? = null,
+    val pendingIncomingBundle: SomniaShareManager.BundleImportPreview? = null
 ) {
     val activeStory: Story?
         get() = stories.find { it.id == activeStoryId } ?: stories.firstOrNull()
@@ -2003,6 +2004,40 @@ class SomniaViewModel : ViewModel() {
                 }
             }
         }
+    }
+
+    fun stageIncomingBundleForConfirmation(context: Context, uri: Uri) {
+        if (!uri.scheme.equals("content", ignoreCase = true)) return
+        val mgr = shareManager ?: return
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching { mgr.peekBundleFromUri(context, uri) }
+            }
+            res.onSuccess { preview ->
+                _state.update { it.copy(pendingIncomingBundle = preview) }
+            }.onFailure { err ->
+                val isFa = _state.value.uiLanguage == StoryLanguage.FA
+                _state.update {
+                    it.copy(
+                        lastGenerationMessage = err.message ?: if (isFa) {
+                            "فایل اشتراکی معتبر نیست."
+                        } else {
+                            "Invalid shared Somnia bundle."
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissPendingBundleImport() {
+        _state.update { it.copy(pendingIncomingBundle = null) }
+    }
+
+    fun confirmPendingBundleImport(context: Context) {
+        val pending = _state.value.pendingIncomingBundle ?: return
+        _state.update { it.copy(pendingIncomingBundle = null) }
+        importSharedBundleFromUri(context, pending.uri)
     }
 
     fun importSharedBundleFromUri(context: Context, uri: Uri) {

@@ -48,8 +48,11 @@ android {
         release {
             isMinifyEnabled = false
             val releaseSigning = signingConfigs.findByName("release")
+            val requireSigning = project.findProperty("release.requireSigning")?.toString()?.toBoolean() ?: false
             if (releaseSigning?.storeFile != null) {
                 signingConfig = releaseSigning
+            } else if (requireSigning) {
+                throw GradleException("Release signing keystore is required (-Prelease.requireSigning=true) but RELEASE_KEYSTORE_PATH is missing.")
             }
         }
     }
