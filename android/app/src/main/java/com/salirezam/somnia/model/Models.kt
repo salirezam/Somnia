@@ -10,56 +10,64 @@ enum class VoiceEngine(
     val labelFa: String,
     val labelEn: String,
     val descFa: String,
-    val descEn: String
+    val descEn: String,
+    val supportsDiacritics: Boolean = false
 ) {
     RAAVI_TTS(
         key = "raavi_tts",
         labelFa = "راوی پارسی‌گو (Raavi TTS سرور اختصاصی)",
         labelEn = "Raavi Persian TTS (Custom Server)",
         descFa = "سنتز سریع و شبیه‌سازی صدای فارسی با سرور اختصاصی راوی",
-        descEn = "Persian neural TTS and voice cloning via dedicated Raavi server"
+        descEn = "Persian neural TTS and voice cloning via dedicated Raavi server",
+        supportsDiacritics = false
     ),
     CILLA_MINI_LOCAL(
         key = "cilla_mini_local",
         labelFa = "سیلا مینی آفلاین (Cilla-Mini روی گوشی)",
         labelEn = "Cilla-Mini Local (On-Device Cloning)",
         descFa = "شبیه‌سازی صدای فارسی کاملاً آفلاین روی گوشی با مدل ۱۸ میلیونی Cilla-Mini",
-        descEn = "100% offline on-device Persian zero-shot voice cloning (mehdi-hf/cilla-mini)"
+        descEn = "100% offline on-device Persian zero-shot voice cloning (mehdi-hf/cilla-mini)",
+        supportsDiacritics = false
     ),
     OMNIVOICE(
         key = "omnivoice",
         labelFa = "OmniVoice (شبیه‌سازی صدای نمونه)",
         labelEn = "OmniVoice (Voice Cloning)",
         descFa = "شبیه‌سازی لحن و صدای نمونه ضبط‌شده با مدل ابری OmniVoice",
-        descEn = "Zero-shot voice cloning on Hugging Face OmniVoice Space"
+        descEn = "Zero-shot voice cloning on Hugging Face OmniVoice Space",
+        supportsDiacritics = true
     ),
     POCKET_TTS_FARSI(
         key = "pocket_tts_farsi",
         labelFa = "Pocket-TTS Farsi v2 (شبیه‌سازی صدای فارسی CPU)",
         labelEn = "Pocket-TTS Farsi v2 (Persian Cloning CPU)",
         descFa = "شبیه‌سازی صدای فارسی با مدل nikravan/pocket-tts-farsi-v2 بدون صف GPU",
-        descEn = "Native Persian zero-shot voice cloning on CPU (nikravan/pocket-tts-farsi-v2)"
+        descEn = "Native Persian zero-shot voice cloning on CPU (nikravan/pocket-tts-farsi-v2)",
+        supportsDiacritics = true
     ),
     GEMINI_FLASH_TTS(
         key = "gemini_flash_tts",
         labelFa = "گوینده استودیویی گوگل (Gemini 3.8 Flash TTS)",
         labelEn = "Google Studio (Gemini 3.8 Flash TTS)",
         descFa = "سنتز صدای باکیفیت و بازسازی صدا با مدل صوتی Gemini 3.8 Flash",
-        descEn = "Studio-grade expressive narration & voice cloning via Gemini 3.8 Flash"
+        descEn = "Studio-grade expressive narration & voice cloning via Gemini 3.8 Flash",
+        supportsDiacritics = true
     ),
     GOOGLE_TTS(
         key = "google_tts",
         labelFa = "گوینده ابری گوگل (Google TTS)",
         labelEn = "Google Neural TTS (Fast Cloud)",
         descFa = "تولید سریع و پایدار صدای قصه‌گو بدون نوبت GPU",
-        descEn = "Fast, reliable neural speech synthesis without GPU queue"
+        descEn = "Fast, reliable neural speech synthesis without GPU queue",
+        supportsDiacritics = true
     ),
     LOCAL_SAMPLE(
         key = "local_sample",
         labelFa = "نمونه ضبط‌شده / لالایی آفلاین",
         labelEn = "Recorded Sample / Offline Lullaby",
         descFa = "استفاده مستقیم از فایل ضبط‌شده یا لالایی آرام آفلاین",
-        descEn = "Uses your recorded clip directly or offline calm lullaby"
+        descEn = "Uses your recorded clip directly or offline calm lullaby",
+        supportsDiacritics = false
     );
 
     fun displayName(lang: StoryLanguage): String =

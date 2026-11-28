@@ -2429,6 +2429,20 @@ private fun NowPlayingSheet(
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        if (engine.supportsDiacritics) {
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = colors.accent.copy(alpha = 0.14f)
+                                            ) {
+                                                Text(
+                                                    text = if (isFa) "پشتیبانی از اعراب (َ ِ ُ ّ)" else "Supports Diacritics (َ ِ ُ ّ)",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.accent,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
@@ -2840,6 +2854,25 @@ private fun AddStorySheet(
                     voiceEngine = all[(voiceEngine.ordinal + 1) % all.size]
                 }
             )
+        }
+        if (voiceEngine.supportsDiacritics) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = colors.accent.copy(alpha = 0.14f)
+                ) {
+                    Text(
+                        text = if (isFa) "پشتیبانی از اعراب (َ ِ ُ ّ)" else "Supports Diacritics (َ ِ ُ ّ)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.accent,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+            }
         }
 
         if (voiceEngine == VoiceEngine.RAAVI_TTS) {
@@ -3624,6 +3657,25 @@ private fun RecordVoiceSheet(
                     voiceEngine = all[(voiceEngine.ordinal + 1) % all.size]
                 }
             )
+        }
+        if (voiceEngine.supportsDiacritics) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = colors.accent.copy(alpha = 0.14f)
+                ) {
+                    Text(
+                        text = if (isFa) "پشتیبانی از اعراب (َ ِ ُ ّ)" else "Supports Diacritics (َ ِ ُ ّ)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.accent,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+            }
         }
 
         if (voiceEngine == VoiceEngine.GEMINI_FLASH_TTS) {
