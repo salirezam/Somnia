@@ -4,7 +4,7 @@
 
 A family bedtime-story app for Android that reads illustrated stories in **your own cloned voice**, in **Persian (Farsi)** and **English** — with fully offline playback once generated.
 
-[![Latest Release](https://img.shields.io/github/v/release/salirezam/Somnia?label=Download%20APK&color=f4b961)](https://github.com/salirezam/Somnia/releases/latest)
+[![Download APK](https://img.shields.io/badge/Download%20APK-Latest%20Release-f4b961?logo=android&logoColor=white)](https://github.com/salirezam/Somnia/releases/latest)
 
 ---
 

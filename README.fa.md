@@ -6,7 +6,7 @@
 
 اپلیکیشن اندرویدی قصه‌های شبانه خانوادگی که داستان‌های مصور را **با صدای شبیه‌سازی‌شده خودتان** به زبان‌های **فارسی** و **انگلیسی** روایت می‌کند — با قابلیت پخش کاملاً آفلاین پس از ساخت.
 
-[![آخرین نسخه](https://img.shields.io/github/v/release/salirezam/Somnia?label=%D8%AF%D8%A7%D9%86%D9%84%D9%88%D8%AF%20APK&color=f4b961)](https://github.com/salirezam/Somnia/releases/latest)
+[![دانلود APK](https://img.shields.io/badge/%D8%AF%D8%A7%D9%86%D9%84%D9%88%D8%AF%20APK-%D8%A2%D8%AE%D8%B1%DB%8C%D9%86%20%D9%86%D8%B3%D8%AE%D9%87-f4b961?logo=android&logoColor=white)](https://github.com/salirezam/Somnia/releases/latest)
 
 ---
 
