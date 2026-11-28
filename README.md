@@ -103,13 +103,21 @@ Every release includes per-APK `.sha256` checksums, `SHA256SUMS.txt`, and `SIGNI
 
 ---
 
+## ☁️ Google Account Backup & Family Sharing
+
+- **Optional Google Sign-In & Drive Backup:** Tap the **Account** icon in the top header bar to sign in with Gmail and enable **Auto-backup to Google Drive**. All stories, voices, `.wav` + `.sync.json` narrations, and scene `.jpg` covers are synced incrementally (via SHA-256 diffing). Offline edits are queued locally and sync automatically when internet returns.
+- **Share Stories & Voices with Family:** Tap the **Share** icon on any **Story** (choose which voice(s) to bundle) or **Voice** to send a portable `.somniastory` / `.somniavoice` file via WhatsApp, Telegram, Quick Share, or a one-tap **Google Drive Link**.
+- **Building from source with your own keystore?** See the step-by-step **[Google Cloud & Drive OAuth Setup Guide](docs/google_drive_oauth_setup.md)**.
+
+---
+
 ## 🛠️ Repository Layout & Local Development
 
 | Folder | Purpose |
 | :--- | :--- |
 | `android/` | Android app (Kotlin + Jetpack Compose, Material 3, ONNX Runtime, MediaPlayer) |
 | `tools/` | `raavi_colab.ipynb` (1-click Colab T4 GPU server) & `export_cilla_mini_onnx.py` |
-| `docs/` | Screenshots, design notes, and recording guides |
+| `docs/` | Screenshots, [Google Drive OAuth setup guide](docs/google_drive_oauth_setup.md), design notes, and recording guides |
 | `.github/workflows/` | Automated CI test gate + signed multi-ABI & universal APK release workflow |
 
 ### Build Locally
@@ -123,6 +131,20 @@ To build all multi-ABI + universal release APKs locally:
 ```powershell
 .\gradlew.bat :app:assembleRelease -PenableAbiSplits=true
 ```
+
+---
+
+## 🙏 Credits & Upstream Projects
+
+Somnia builds on and integrates with these awesome open-source projects and models:
+
+- **[Raavi Persian TTS (`hamid-morsali-786/raavi-tts`)](https://github.com/hamid-morsali-786/raavi-tts)** — Self-hosted / Colab Persian zero-shot voice cloning server
+- **[Pocket-TTS Farsi v2 ONNX (`Nimaone/pocket-tts-farsi-v2-onnx`)](https://huggingface.co/Nimaone/pocket-tts-farsi-v2-onnx)** & **[`mehdi-hf/pocket-tts-farsi-v2`](https://huggingface.co/mehdi-hf/pocket-tts-farsi-v2)** — Persian ONNX TTS weights, G2P, and tokenizer
+- **[Cilla-Mini (`mehdi-hf/cilla-mini`)](https://huggingface.co/mehdi-hf/cilla-mini)** — Compact 18M Persian TTS model for 100% offline on-device ONNX inference
+- **[Kyutai Pocket-TTS](https://github.com/kyutai-labs/pocket-tts)** — Underlying Pocket-TTS architecture
+- **[ONNX Runtime Android (`microsoft/onnxruntime`)](https://github.com/microsoft/onnxruntime)** — 16 KB page-aligned on-device inference runtime
+- **[FLUX.1 Schnell (`black-forest-labs/FLUX.1-schnell`)](https://huggingface.co/black-forest-labs/FLUX.1-schnell)** — Storybook illustration generation via Cloudflare Workers AI & Hugging Face Spaces
+- **[Cloudflare Tunnel (`cloudflare/cloudflared`)](https://github.com/cloudflare/cloudflared)** — Instant HTTPS tunnel for the free Google Colab Raavi server
 
 ---
 

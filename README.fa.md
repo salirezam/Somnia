@@ -105,13 +105,21 @@
 
 ---
 
+## ☁️ پشتیبان‌گیری با حساب گوگل و اشتراک‌گذاری خانوادگی
+
+- **ورود اختیاری با Gmail و پشتیبان‌گیری Google Drive:** از آیکون **حساب کاربری** در نوار بالای برنامه وارد شوید و **پشتیبان‌گیری خودکار در Google Drive** را فعال کنید. همه قصه‌ها، صداها، فایل‌های `.wav` + `.sync.json` و تصاویر صحنه‌ها به‌صورت افزایشی (بر اساس SHA-256) ذخیره می‌شوند و تغییرات آفلاین پس از اتصال اینترنت به‌طور خودکار همگام می‌شوند.
+- **اشتراک‌گذاری قصه و صدا با خانواده:** با زدن آیکون **اشتراک‌گذاری** روی هر **قصه** (با امکان انتخاب صداهای دلخواه) یا **صدا**، می‌توانید فایل `.somniastory` / `.somniavoice` را از طریق واتساپ، تلگرام، Quick Share یا **لینک مستقیم Google Drive** بفرستید.
+- **ساخت پروژه از کد منبع با کلید امضای شخصی؟** راهنمای گام‌به‌گام **[تنظیم پروژه Google Cloud و Drive OAuth](docs/google_drive_oauth_setup.md)** را ببینید.
+
+---
+
 ## 🛠️ ساختار مخزن و ساخت محلی (Build)
 
 | پوشه | کاربرد |
 | :--- | :--- |
 | `android/` | کد منبع اپلیکیشن اندروید (Kotlin + Jetpack Compose, Material 3, ONNX Runtime, MediaPlayer) |
 | `tools/` | نوت‌بوک `raavi_colab.ipynb` (سرور تک‌کلیکه Colab T4 GPU) و اسکریپت `export_cilla_mini_onnx.py` |
-| `docs/` | اسکرین‌شات‌ها، مستندات طراحی و راهنمای ضبط صدا |
+| `docs/` | اسکرین‌شات‌ها، [راهنمای تنظیم Google Drive OAuth](docs/google_drive_oauth_setup.md)، مستندات طراحی و راهنمای ضبط صدا |
 | `.github/workflows/` | ورک‌فلوی تست خودکار و انتشار نسخه‌های امضاشده برای تمام معماری‌ها |
 
 ### اجرای تست و ساخت محلی
@@ -133,6 +141,24 @@ cd android
 ```powershell
 .\gradlew.bat :app:assembleRelease -PenableAbiSplits=true
 ```
+
+<div dir="rtl">
+
+---
+
+## 🙏 قدردانی و پروژه‌های متن‌باز استفاده‌شده
+
+سومنیا از این پروژه‌ها و مدل‌های متن‌باز ارزشمند بهره می‌برد:
+
+- **[راوی پارسی‌گو (`hamid-morsali-786/raavi-tts`)](https://github.com/hamid-morsali-786/raavi-tts)** — سرور شبیه‌سازی صدای فارسی برای Colab و سرور شخصی
+- **[Pocket-TTS Farsi v2 ONNX (`Nimaone/pocket-tts-farsi-v2-onnx`)](https://huggingface.co/Nimaone/pocket-tts-farsi-v2-onnx)** و **[`mehdi-hf/pocket-tts-farsi-v2`](https://huggingface.co/mehdi-hf/pocket-tts-farsi-v2)** — وزن‌های ONNX، مبدل G2P و توکنایزر فارسی
+- **[Cilla-Mini (`mehdi-hf/cilla-mini`)](https://huggingface.co/mehdi-hf/cilla-mini)** — مدل سبک ۱۸ میلیونی فارسی برای اجرای کاملاً آفلاین روی گوشی
+- **[Kyutai Pocket-TTS](https://github.com/kyutai-labs/pocket-tts)** — معماری پایه Pocket-TTS
+- **[ONNX Runtime Android (`microsoft/onnxruntime`)](https://github.com/microsoft/onnxruntime)** — موتور اجرای آفلاین مدل‌های ONNX روی اندروید
+- **[FLUX.1 Schnell (`black-forest-labs/FLUX.1-schnell`)](https://huggingface.co/black-forest-labs/FLUX.1-schnell)** — تصویرسازی کتاب کودک از طریق Cloudflare Workers AI و Hugging Face Spaces
+- **[Cloudflare Tunnel (`cloudflare/cloudflared`)](https://github.com/cloudflare/cloudflared)** — تانل HTTPS فوری برای سرور Google Colab راوی
+
+</div>
 
 <div dir="rtl">
 
