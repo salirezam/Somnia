@@ -233,59 +233,16 @@ class LocalPersianEzafeEngine(private val modelsRootDir: File) {
         minBytes: Long,
         maxBytes: Long = 60L * 1024L * 1024L
     ): Boolean {
-        val tmpFile = File(destFile.parentFile, "${destFile.name}.tmp")
-        return try {
-            var currentUrl = urlStr
-            var conn: HttpURLConnection? = null
-            for (redirect in 0..5) {
-                if (!isAllowedHfUrl(currentUrl)) return false
-                val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 20_000
-                    readTimeout = 120_000
-                    instanceFollowRedirects = false
-                    requestMethod = "GET"
-                    setRequestProperty("User-Agent", "Somnia-Android/0.2")
-                }
-                val code = c.responseCode
-                if (code in listOf(301, 302, 303, 307, 308)) {
-                    val loc = c.getHeaderField("Location") ?: return false
-                    c.disconnect()
-                    currentUrl = if (loc.startsWith("http", ignoreCase = true)) loc else URL(URL(currentUrl), loc).toString()
-                    continue
-                }
-                conn = c
-                break
-            }
-            val activeConn = conn ?: return false
-            if (activeConn.responseCode !in 200..299 || activeConn.contentLengthLong > maxBytes) {
-                activeConn.disconnect()
-                return false
-            }
-            val buf = ByteArray(32_768)
-            var total = 0L
-            activeConn.inputStream.use { input ->
-                tmpFile.outputStream().use { output ->
-                    while (true) {
-                        val read = input.read(buf)
-                        if (read <= 0) break
-                        total += read
-                        if (total > maxBytes) throw SecurityException("Download exceeded $maxBytes byte limit")
-                        output.write(buf, 0, read)
-                    }
-                }
-            }
-            activeConn.disconnect()
-            if (tmpFile.exists() && tmpFile.length() >= minBytes) {
-                if (destFile.exists()) destFile.delete()
-                tmpFile.renameTo(destFile)
-            } else {
-                tmpFile.delete()
-                false
-            }
-        } catch (_: Exception) {
-            runCatching { tmpFile.delete() }
-            false
-        }
+        return runCatching {
+            com.salirezam.somnia.network.SafeHttpClient.downloadFileAtomically(
+                urlStr = urlStr,
+                destFile = destFile,
+                maxBytes = maxBytes,
+                minBytes = minBytes,
+                urlValidator = ::isAllowedHfUrl
+            )
+            true
+        }.getOrDefault(false)
     }
 
     companion object {

@@ -728,53 +728,13 @@ class LocalCillaMiniEngine(
         val tmpZip = File(modelsDir, "cilla_bundle_download.zip.tmp")
         try {
             modelsDir.mkdirs()
-            var currentUrl = trimmed
-            var conn: HttpURLConnection? = null
-            for (redirect in 0..5) {
-                if (!currentUrl.startsWith("https://", ignoreCase = true)) {
-                    return@withContext Result.failure(SecurityException("Blocked non-HTTPS redirect for model bundle"))
-                }
-                val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 20_000
-                    readTimeout = 180_000
-                    instanceFollowRedirects = false
-                }
-                val code = c.responseCode
-                if (code in listOf(301, 302, 303, 307, 308)) {
-                    val loc = c.getHeaderField("Location") ?: break
-                    c.disconnect()
-                    currentUrl = if (loc.startsWith("http", ignoreCase = true)) loc else URL(URL(currentUrl), loc).toString()
-                    continue
-                }
-                conn = c
-                break
-            }
-            val activeConn = conn ?: return@withContext Result.failure(IllegalStateException("Connection failed"))
-            if (activeConn.responseCode !in 200..299) {
-                val code = activeConn.responseCode
-                activeConn.disconnect()
-                return@withContext Result.failure(IllegalStateException("HTTP $code"))
-            }
-            if (activeConn.contentLengthLong > maxBundleBytes) {
-                activeConn.disconnect()
-                return@withContext Result.failure(SecurityException("Model bundle exceeds 250 MB limit"))
-            }
-            val buffer = ByteArray(32_768)
-            var totalRead = 0L
-            activeConn.inputStream.use { input ->
-                FileOutputStream(tmpZip).use { out ->
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        totalRead += read
-                        if (totalRead > maxBundleBytes) {
-                            throw SecurityException("Model bundle download exceeded 250 MB limit")
-                        }
-                        out.write(buffer, 0, read)
-                    }
-                }
-            }
-            activeConn.disconnect()
+            com.salirezam.somnia.network.SafeHttpClient.downloadFileAtomically(
+                urlStr = trimmed,
+                destFile = tmpZip,
+                maxBytes = maxBundleBytes,
+                minBytes = 1024L,
+                readTimeoutMs = 180_000
+            )
             val extracted = extractZipIntoModelsDir(tmpZip)
             tmpZip.delete()
             close() // force reload on next synthesis
@@ -977,29 +937,7 @@ class LocalCillaMiniEngine(
         }
 
         fun writeWavFile(destFile: File, pcmData: ByteArray, sampleRate: Int, channels: Int) {
-            val byteRate = sampleRate * channels * 2
-            val totalDataLen = pcmData.size + 36
-            val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
-                put("RIFF".toByteArray(Charsets.US_ASCII))
-                putInt(totalDataLen)
-                put("WAVE".toByteArray(Charsets.US_ASCII))
-                put("fmt ".toByteArray(Charsets.US_ASCII))
-                putInt(16)
-                putShort(1)
-                putShort(channels.toShort())
-                putInt(sampleRate)
-                putInt(byteRate)
-                putShort((channels * 2).toShort())
-                putShort(16)
-                put("data".toByteArray(Charsets.US_ASCII))
-                putInt(pcmData.size)
-            }.array()
-
-            FileOutputStream(destFile).use { out ->
-                out.write(header)
-                out.write(pcmData)
-                out.flush()
-            }
+            com.salirezam.somnia.audio.WavIo.writePcmToWav(destFile, pcmData, sampleRate, channels)
         }
     }
 }

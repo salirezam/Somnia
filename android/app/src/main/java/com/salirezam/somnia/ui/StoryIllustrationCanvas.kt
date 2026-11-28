@@ -32,8 +32,17 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 internal object CoverBitmapCache {
-    // Holds up to 48 decoded scene/thumbnail ImageBitmaps so 16-scene stories stay warm in RAM
-    private val cache = object : LruCache<String, ImageBitmap>(48) {}
+    // Byte-sized LRU cache capped to 1/8th of available JVM heap (clamped to 16–32 MB) in KB
+    private val maxCacheKb: Int = ((Runtime.getRuntime().maxMemory() / 1024L) / 8L)
+        .toInt()
+        .coerceIn(16 * 1024, 32 * 1024)
+
+    private val cache = object : LruCache<String, ImageBitmap>(maxCacheKb) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int {
+            val bytes = value.width.toLong() * value.height.toLong() * 4L
+            return (bytes / 1024L).toInt().coerceAtLeast(1)
+        }
+    }
 
     fun get(path: String, maxDimPx: Int): ImageBitmap? = cache.get("$path@$maxDimPx")
 

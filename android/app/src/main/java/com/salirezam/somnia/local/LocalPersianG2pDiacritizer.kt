@@ -265,48 +265,14 @@ class LocalPersianG2pDiacritizer(private val modelsRootDir: File) {
         val maxUncompressed = 40L * 1024L * 1024L   // 40 MB uncompressed cap
         val tmpZip = File(destDir, "persian_g2p_tiny_onnx.zip.tmp")
         return try {
-            var currentUrl = urlStr
-            var conn: HttpURLConnection? = null
-            for (redirect in 0..5) {
-                if (!com.salirezam.somnia.update.AppUpdateManager.isAllowedDownloadUrl(currentUrl)) {
-                    return false
-                }
-                val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 20_000
-                    readTimeout = 120_000
-                    instanceFollowRedirects = false
-                    requestMethod = "GET"
-                    setRequestProperty("User-Agent", "Somnia-Android/0.2")
-                }
-                val code = c.responseCode
-                if (code in listOf(301, 302, 303, 307, 308)) {
-                    val loc = c.getHeaderField("Location") ?: return false
-                    c.disconnect()
-                    currentUrl = if (loc.startsWith("http", ignoreCase = true)) loc else URL(URL(currentUrl), loc).toString()
-                    continue
-                }
-                conn = c
-                break
-            }
-            val activeConn = conn ?: return false
-            if (activeConn.responseCode !in 200..299 || activeConn.contentLengthLong > maxZipBytes) {
-                activeConn.disconnect()
-                return false
-            }
+            com.salirezam.somnia.network.SafeHttpClient.downloadFileAtomically(
+                urlStr = urlStr,
+                destFile = tmpZip,
+                maxBytes = maxZipBytes,
+                minBytes = 100_000L,
+                urlValidator = com.salirezam.somnia.update.AppUpdateManager::isAllowedDownloadUrl
+            )
             val dlBuf = ByteArray(32_768)
-            var dlTotal = 0L
-            activeConn.inputStream.use { input ->
-                tmpZip.outputStream().use { output ->
-                    while (true) {
-                        val read = input.read(dlBuf)
-                        if (read <= 0) break
-                        dlTotal += read
-                        if (dlTotal > maxZipBytes) throw SecurityException("G2P bundle exceeds 30 MB limit")
-                        output.write(dlBuf, 0, read)
-                    }
-                }
-            }
-            activeConn.disconnect()
 
             val canonicalRoot = destDir.canonicalPath
             val seenNames = HashSet<String>()

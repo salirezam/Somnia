@@ -2009,26 +2009,7 @@ class SomniaCloudGenerator(
     }
 
     private fun writePcmToWav(destFile: File, pcmData: ByteArray, sampleRate: Int, channels: Int) {
-        val byteRate = sampleRate * channels * 2
-        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put("RIFF".toByteArray(Charsets.US_ASCII))
-            putInt(pcmData.size + 36)
-            put("WAVE".toByteArray(Charsets.US_ASCII))
-            put("fmt ".toByteArray(Charsets.US_ASCII))
-            putInt(16)
-            putShort(1)
-            putShort(channels.toShort())
-            putInt(sampleRate)
-            putInt(byteRate)
-            putShort((channels * 2).toShort())
-            putShort(16)
-            put("data".toByteArray(Charsets.US_ASCII))
-            putInt(pcmData.size)
-        }.array()
-        FileOutputStream(destFile).use { out ->
-            out.write(header)
-            out.write(pcmData)
-        }
+        com.salirezam.somnia.audio.WavIo.writePcmToWav(destFile, pcmData, sampleRate, channels)
     }
 
     private fun writeCalmLullabyWav(destFile: File, durationSeconds: Int): Boolean {
@@ -2758,19 +2739,8 @@ class SomniaCloudGenerator(
         }
     }
 
-    private fun readWavDurationMs(wavFile: File): Long {
-        if (!wavFile.exists() || wavFile.length() <= 44) return 0L
-        val bytes = wavFile.readBytes()
-        val dataOff = findWavDataOffset(bytes)
-        if (dataOff < 0 || dataOff + 4 > bytes.size || bytes.size < 36) return 0L
-        val channels = ByteBuffer.wrap(bytes, 22, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt().coerceAtLeast(1)
-        val sampleRate = ByteBuffer.wrap(bytes, 24, 4).order(ByteOrder.LITTLE_ENDIAN).int.coerceAtLeast(8000)
-        val bitsPerSample = ByteBuffer.wrap(bytes, 34, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt().coerceAtLeast(8)
-        val chunkSize = ByteBuffer.wrap(bytes, dataOff, 4).order(ByteOrder.LITTLE_ENDIAN).int
-        val pcmBytes = if (chunkSize in 1..(bytes.size - dataOff - 4)) chunkSize else (bytes.size - dataOff - 4)
-        val bytesPerSec = sampleRate.toLong() * channels.toLong() * (bitsPerSample / 8).coerceAtLeast(1).toLong()
-        return if (bytesPerSec > 0L) (pcmBytes.toLong() * 1000L) / bytesPerSec else 0L
-    }
+    private fun readWavDurationMs(wavFile: File): Long =
+        com.salirezam.somnia.audio.WavIo.readWavDurationMs(wavFile)
 
     private fun writeWavSyncSidecar(destAudioFile: File, chunkFiles: List<File>, segmentTexts: List<String>) {
         if (chunkFiles.size != segmentTexts.size || chunkFiles.isEmpty()) return
@@ -2836,18 +2806,8 @@ class SomniaCloudGenerator(
         return destFile.exists() && destFile.length() > 512
     }
 
-    private fun findWavDataOffset(bytes: ByteArray): Int {
-        for (i in 12 until bytes.size - 8) {
-            if (bytes[i] == 'd'.code.toByte() &&
-                bytes[i + 1] == 'a'.code.toByte() &&
-                bytes[i + 2] == 't'.code.toByte() &&
-                bytes[i + 3] == 'a'.code.toByte()
-            ) {
-                return i + 4
-            }
-        }
-        return -1
-    }
+    private fun findWavDataOffset(bytes: ByteArray): Int =
+        com.salirezam.somnia.audio.WavIo.findWavDataOffset(bytes)
 
     suspend fun testRaaviServer(serverUrl: String): Result<Int> = withContext(Dispatchers.IO) {
         val baseUrl = normalizeRaaviUrl(serverUrl)

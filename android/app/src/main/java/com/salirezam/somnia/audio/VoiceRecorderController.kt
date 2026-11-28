@@ -6,18 +6,27 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaPlayer
 import android.media.MediaRecorder
-import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicInteger
 
 class VoiceRecorderController(private val context: Context) {
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var audioRecord: AudioRecord? = null
-    private var recordingThread: Thread? = null
+    private var recordingJob: Job? = null
     @Volatile
     private var isCapturingPcm: Boolean = false
-    private var pcmBuffer: ByteArrayOutputStream? = null
+    private val capturedPcmBytes = AtomicInteger(0)
 
     private var previewPlayer: MediaPlayer? = null
     private var currentPreviewPath: String? = null
@@ -30,7 +39,7 @@ class VoiceRecorderController(private val context: Context) {
         stopRecording()
         stopPreview()
         return try {
-            val sampleRate = 24000
+            val sampleRate = SAMPLE_RATE_HZ
             val channelConfig = AudioFormat.CHANNEL_IN_MONO
             val audioFormat = AudioFormat.ENCODING_PCM_16BIT
             val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat)
@@ -48,25 +57,35 @@ class VoiceRecorderController(private val context: Context) {
                 return false
             }
 
-            val stream = ByteArrayOutputStream()
-            pcmBuffer = stream
+            outputFile.parentFile?.mkdirs()
+            // Write placeholder 44-byte WAV header up front and stream PCM directly to disk
+            val outStream = BufferedOutputStream(FileOutputStream(outputFile))
+            outStream.write(WavIo.buildWavHeader(0, sampleRate, channels = 1))
+
+            capturedPcmBytes.set(0)
             currentOutputFile = outputFile
             startTimeMs = System.currentTimeMillis()
             isCapturingPcm = true
             audioRecord = record
             record.startRecording()
 
-            recordingThread = Thread {
+            recordingJob = ioScope.launch {
                 val buf = ByteArray(2048)
-                while (isCapturingPcm) {
-                    val read = record.read(buf, 0, buf.size)
-                    if (read > 0) {
-                        synchronized(stream) {
-                            stream.write(buf, 0, read)
+                try {
+                    outStream.use { stream ->
+                        while (isActive && isCapturingPcm) {
+                            val read = record.read(buf, 0, buf.size)
+                            if (read > 0) {
+                                stream.write(buf, 0, read)
+                                capturedPcmBytes.addAndGet(read)
+                            }
                         }
+                        stream.flush()
                     }
+                } catch (_: Exception) {
+                    runCatching { outStream.close() }
                 }
-            }.apply { start() }
+            }
             true
         } catch (_: Exception) {
             isCapturingPcm = false
@@ -81,56 +100,29 @@ class VoiceRecorderController(private val context: Context) {
         val file = currentOutputFile
         val elapsedSec = ((System.currentTimeMillis() - startTimeMs) / 1000L).toInt().coerceAtLeast(1)
         return try {
-            recordingThread?.join(1000L)
-            recordingThread = null
+            val job = recordingJob
+            recordingJob = null
+            if (job != null) {
+                runBlocking {
+                    withTimeoutOrNull(1500L) { job.join() }
+                }
+            }
             activeRecord.stop()
             activeRecord.release()
             audioRecord = null
 
-            val pcmBytes = pcmBuffer?.let {
-                synchronized(it) { it.toByteArray() }
-            } ?: ByteArray(0)
-            pcmBuffer = null
-
-            if (file != null && pcmBytes.isNotEmpty()) {
-                writeWavFile(file, pcmBytes, sampleRate = 24000, channels = 1)
-                if (file.exists()) file to elapsedSec else null
+            val totalPcm = capturedPcmBytes.get()
+            if (file != null && file.exists() && totalPcm > 0) {
+                WavIo.patchWavHeaderSizes(file, totalPcm)
+                file to elapsedSec
             } else {
+                runCatching { file?.delete() }
                 null
             }
         } catch (_: Exception) {
-            try {
-                activeRecord.release()
-            } catch (_: Exception) {
-            }
+            runCatching { activeRecord.release() }
             audioRecord = null
             null
-        }
-    }
-
-    private fun writeWavFile(destFile: File, pcmData: ByteArray, sampleRate: Int, channels: Int) {
-        val byteRate = sampleRate * channels * 2
-        val totalDataLen = pcmData.size + 36
-        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put("RIFF".toByteArray(Charsets.US_ASCII))
-            putInt(totalDataLen)
-            put("WAVE".toByteArray(Charsets.US_ASCII))
-            put("fmt ".toByteArray(Charsets.US_ASCII))
-            putInt(16)
-            putShort(1) // PCM
-            putShort(channels.toShort())
-            putInt(sampleRate)
-            putInt(byteRate)
-            putShort((channels * 2).toShort())
-            putShort(16)
-            put("data".toByteArray(Charsets.US_ASCII))
-            putInt(pcmData.size)
-        }.array()
-
-        FileOutputStream(destFile).use { out ->
-            out.write(header)
-            out.write(pcmData)
-            out.flush()
         }
     }
 
@@ -172,14 +164,8 @@ class VoiceRecorderController(private val context: Context) {
         val callback = onPreviewStateChanged
         onPreviewStateChanged = null
         currentPreviewPath = null
-        try {
-            previewPlayer?.stop()
-        } catch (_: Exception) {
-        }
-        try {
-            previewPlayer?.release()
-        } catch (_: Exception) {
-        }
+        runCatching { previewPlayer?.stop() }
+        runCatching { previewPlayer?.release() }
         previewPlayer = null
         callback?.invoke(false)
     }
@@ -187,5 +173,10 @@ class VoiceRecorderController(private val context: Context) {
     fun release() {
         stopRecording()
         stopPreview()
+        ioScope.cancel()
+    }
+
+    companion object {
+        private const val SAMPLE_RATE_HZ = 24000
     }
 }

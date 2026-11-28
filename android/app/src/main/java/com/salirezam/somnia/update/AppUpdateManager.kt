@@ -213,35 +213,12 @@ object AppUpdateManager {
         }
     }
 
-    private fun openAllowedHttpsConnection(initialUrl: String, readTimeoutMs: Int): HttpURLConnection {
-        var currentUrl = initialUrl
-        for (redirect in 0..5) {
-            if (!isAllowedDownloadUrl(currentUrl)) {
-                throw SecurityException("Blocked disallowed update URL host/scheme")
-            }
-            val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 20_000
-                readTimeout = readTimeoutMs
-                instanceFollowRedirects = false
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", "Somnia-Android")
-            }
-            val code = c.responseCode
-            if (code in listOf(301, 302, 303, 307, 308)) {
-                val loc = c.getHeaderField("Location")
-                    ?: throw IllegalStateException("Redirect missing Location header")
-                c.disconnect()
-                currentUrl = if (loc.startsWith("http", ignoreCase = true)) {
-                    loc
-                } else {
-                    URL(URL(currentUrl), loc).toString()
-                }
-                continue
-            }
-            return c
-        }
-        throw IllegalStateException("Too many redirects while downloading update")
-    }
+    private fun openAllowedHttpsConnection(initialUrl: String, readTimeoutMs: Int): HttpURLConnection =
+        com.salirezam.somnia.network.SafeHttpClient.openSafeHttpsConnection(
+            initialUrl = initialUrl,
+            urlValidator = ::isAllowedDownloadUrl,
+            readTimeoutMs = readTimeoutMs
+        )
 
     /**
      * Downloads the release APK atomically into `cacheDir/updates/`, verifies its SHA-256 checksum

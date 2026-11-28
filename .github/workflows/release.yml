@@ -30,11 +30,11 @@ jobs:
           java-version: "17"
           cache: gradle
 
-      - name: Run Android unit tests
+      - name: Run Android unit tests and Lint
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest --no-daemon
+          ./gradlew :app:testDebugUnitTest :app:lintDebug --no-daemon
 
   build-release:
     name: Build Signed Multi-ABI + Universal APKs
