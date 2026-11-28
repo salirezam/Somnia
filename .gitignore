@@ -3,6 +3,9 @@
 .env*
 local.properties
 secrets.properties
+*.jks
+*.keystore
+release-artifacts/
 
 # Voice data (biometric, never commit)
 recordings/
