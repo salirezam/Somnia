@@ -28,8 +28,8 @@ object AppUpdateManager {
     const val GITHUB_OWNER = "salirezam"
     const val GITHUB_REPO = "Somnia"
     const val GITHUB_REPO_URL = "https://github.com/$GITHUB_OWNER/$GITHUB_REPO"
-    const val AUTHOR_NAME_EN = "Alireza Mandani"
-    const val AUTHOR_NAME_FA = "علیرضا مندنی"
+    const val AUTHOR_NAME_EN = "Alireza Mohammadi"
+    const val AUTHOR_NAME_FA = "علیرضا محمدی"
     const val AUTHOR_GITHUB_URL = "https://github.com/$GITHUB_OWNER"
     const val LICENSE_URL = "$GITHUB_REPO_URL/blob/main/LICENSE"
     private const val LATEST_RELEASE_API_URL =
