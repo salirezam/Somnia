@@ -34,8 +34,10 @@ import com.salirezam.somnia.model.VoiceProfile
 import com.salirezam.somnia.model.buildStoryIllustrationPrompt
 import com.salirezam.somnia.model.buildStoryScenes
 import com.salirezam.somnia.network.CancellationToken
+import com.salirezam.somnia.network.CoverArtRequest
 import com.salirezam.somnia.network.PersianVocalizer
 import com.salirezam.somnia.network.SomniaCloudGenerator
+import com.salirezam.somnia.network.TtsRequest
 import com.salirezam.somnia.share.SomniaShareManager
 import com.salirezam.somnia.ui.theme.ThemeMode
 import kotlinx.coroutines.Dispatchers
@@ -826,7 +828,7 @@ class SomniaViewModel : ViewModel() {
                         targetVoiceIds = listOf(voiceId),
                         engine = engine,
                         cancellationToken = cancelToken
-                    )
+                    ).isSuccess
                     if (ok) successCount += 1
                 } finally {
                     activeGenerationJobs.remove(storyId)
@@ -944,16 +946,17 @@ class SomniaViewModel : ViewModel() {
         viewModelScope.launch {
             try {
                 val variationSeed = (System.currentTimeMillis() and 0x7fff).toInt()
-                val generatedCount = generateSceneCoversInternal(
+                val coverRes = generateSceneCoversInternal(
                     somniaStorage = somniaStorage,
                     storyId = storyId,
                     forceRegenerate = true,
                     variationSeed = variationSeed,
                     engine = engine
                 )
+                val generatedCount = coverRes.getOrDefault(0)
+                val detail = coverRes.exceptionOrNull()?.message
                 val isFa = _state.value.uiLanguage == StoryLanguage.FA
                 val engineName = engine.displayName(_state.value.uiLanguage)
-                val detail = cloudGenerator.lastCoverErrorDetail
                 val msg = if (generatedCount > 0) {
                     if (isFa) "هر $generatedCount تصویر صحنه‌های قصه با «$engineName» ساخته شد."
                     else "Generated all $generatedCount scene illustrations with \"$engineName\"."
@@ -1004,7 +1007,7 @@ class SomniaViewModel : ViewModel() {
         val cancelToken = CancellationToken()
         val job = viewModelScope.launch {
             try {
-                val ok = generateStoryVoicesInternal(
+                val voiceRes = generateStoryVoicesInternal(
                     somniaStorage = somniaStorage,
                     storyId = storyId,
                     forceRegenerate = true,
@@ -1013,9 +1016,10 @@ class SomniaViewModel : ViewModel() {
                     cancellationToken = cancelToken
                 )
                 if (cancelToken.isCancelled) return@launch
+                val ok = voiceRes.isSuccess
                 val isFa = _state.value.uiLanguage == StoryLanguage.FA
                 val engineName = engine.displayName(_state.value.uiLanguage)
-                val detail = if (engine == VoiceEngine.RAAVI_TTS) cloudGenerator.lastRaaviErrorDetail else null
+                val detail = voiceRes.exceptionOrNull()?.message
                 val msg = if (ok) {
                     if (isFa) "صدای قصه با موتور «$engineName» ساخته شد."
                     else "Story audio generated with \"$engineName\"."
@@ -1259,7 +1263,7 @@ class SomniaViewModel : ViewModel() {
                         targetVoiceIds = listOf(_state.value.activeVoiceId),
                         engine = voiceEngine,
                         cancellationToken = cancelToken
-                    )
+                    ).isSuccess
                     if (cancelToken.isCancelled) return@launch
                     val engineName = voiceEngine.displayName(_state.value.uiLanguage)
                     val msg = if (ok) {
@@ -1395,9 +1399,10 @@ class SomniaViewModel : ViewModel() {
         targetVoiceIds: List<String> = emptyList(),
         engine: VoiceEngine = _state.value.selectedVoiceEngine,
         cancellationToken: CancellationToken? = null
-    ): Boolean {
-        if (cancellationToken?.isCancelled == true) return false
-        val latestStory = _state.value.stories.find { it.id == storyId } ?: return false
+    ): Result<Unit> {
+        if (cancellationToken?.isCancelled == true) return Result.failure(IllegalStateException("Cancelled"))
+        val latestStory = _state.value.stories.find { it.id == storyId }
+            ?: return Result.failure(IllegalArgumentException("Story not found"))
         val voicesMap = _state.value.voices.associateBy { it.id }
         val refText = if (latestStory.language == StoryLanguage.FA) {
             SomniaCloudGenerator.DEFAULT_REF_TEXT_FA
@@ -1407,9 +1412,10 @@ class SomniaViewModel : ViewModel() {
 
         val voiceIdsToSynthesize = targetVoiceIds.ifEmpty { latestStory.enabledVoiceIds }
         var anySuccess = false
+        var lastError: Throwable? = null
 
         for (voiceId in voiceIdsToSynthesize) {
-            if (cancellationToken?.isCancelled == true) return false
+            if (cancellationToken?.isCancelled == true) return Result.failure(IllegalStateException("Cancelled"))
             val existingPath = latestStory.audioPathsByVoice[voiceId]
             if (!forceRegenerate && existingPath != null && File(existingPath).exists()) {
                 anySuccess = true
@@ -1427,31 +1433,33 @@ class SomniaViewModel : ViewModel() {
                 voiceProfile?.nameFa?.contains("مامان") == true ||
                 voiceProfile?.nameFa?.contains("مادر") == true
 
-            val audioOk = cloudGenerator.generateStoryAudio(
-                storyText = latestStory.text,
-                language = latestStory.language,
-                voiceSampleFile = sampleFile,
-                refText = activeRefText,
-                destAudioFile = destAudio,
-                isFemaleVoice = isFemale,
-                engine = engine,
-                geminiApiKey = _state.value.geminiApiKey,
-                geminiVoiceId = voiceProfile?.geminiVoiceId ?: "",
-                raaviServerUrl = _state.value.raaviServerUrl,
-                raaviTimeoutSeconds = _state.value.raaviTimeoutSeconds,
-                localCillaEngine = localCillaEngine,
-                cancellationToken = cancellationToken,
-                onProgress = { completed, total ->
-                    _state.update { cur ->
-                        cur.copy(
-                            generationProgressByStory = cur.generationProgressByStory +
-                                (storyId to GenerationProgress(completed = completed, total = total, isCover = false))
-                        )
+            val audioRes = cloudGenerator.generateStoryAudioResult(
+                TtsRequest(
+                    storyText = latestStory.text,
+                    language = latestStory.language,
+                    voiceSampleFile = sampleFile,
+                    refText = activeRefText,
+                    destAudioFile = destAudio,
+                    isFemaleVoice = isFemale,
+                    engine = engine,
+                    geminiApiKey = _state.value.geminiApiKey,
+                    geminiVoiceId = voiceProfile?.geminiVoiceId ?: "",
+                    raaviServerUrl = _state.value.raaviServerUrl,
+                    raaviTimeoutSeconds = _state.value.raaviTimeoutSeconds,
+                    localCillaEngine = localCillaEngine,
+                    cancellationToken = cancellationToken,
+                    onProgress = { completed, total ->
+                        _state.update { cur ->
+                            cur.copy(
+                                generationProgressByStory = cur.generationProgressByStory +
+                                    (storyId to GenerationProgress(completed = completed, total = total, isCover = false))
+                            )
+                        }
                     }
-                }
+                )
             )
-            if (cancellationToken?.isCancelled == true) return false
-            if (audioOk) {
+            if (cancellationToken?.isCancelled == true) return Result.failure(IllegalStateException("Cancelled"))
+            if (audioRes.isSuccess) {
                 anySuccess = true
                 if (forceRegenerate && existingPath != null && existingPath != destAudio.absolutePath) {
                     runCatching { File(existingPath).delete() }
@@ -1469,9 +1477,12 @@ class SomniaViewModel : ViewModel() {
                         isAudioReady = true
                     )
                 }
+            } else {
+                lastError = audioRes.exceptionOrNull() ?: lastError
             }
         }
-        return anySuccess
+        return if (anySuccess) Result.success(Unit)
+        else Result.failure(lastError ?: IllegalStateException("TTS synthesis failed"))
     }
 
     private suspend fun generateSceneCoversInternal(
@@ -1480,8 +1491,9 @@ class SomniaViewModel : ViewModel() {
         forceRegenerate: Boolean,
         variationSeed: Int,
         engine: CoverEngine = _state.value.selectedCoverEngine
-    ): Int {
-        val story = _state.value.stories.find { it.id == storyId } ?: return 0
+    ): Result<Int> {
+        val story = _state.value.stories.find { it.id == storyId }
+            ?: return Result.failure(IllegalArgumentException("Story not found"))
         val scenesToProcess = if (!forceRegenerate && story.scenes.isNotEmpty()) {
             story.scenes
         } else {
@@ -1494,31 +1506,34 @@ class SomniaViewModel : ViewModel() {
             val p = sc.localImagePath
             p != null && File(p).exists() && File(p).length() > 512L
         }
-        if (allExist) return scenesToProcess.size
+        if (allExist) return Result.success(scenesToProcess.size)
 
         val destFiles = scenesToProcess.map { scene ->
             File(somniaStorage.coversDir, "cover_${story.id}_s${scene.index}$stamp.jpg")
         }
-        val successCount = cloudGenerator.generateAllSceneCovers(
-            scenes = scenesToProcess,
-            destFiles = destFiles,
-            baseMotif = story.illustration.motif,
-            variationSeed = variationSeed,
-            engine = engine,
-            storyTitle = story.title,
-            storyText = story.text,
-            geminiApiKey = _state.value.geminiApiKey,
-            cloudflareAccountId = _state.value.cloudflareAccountId,
-            cloudflareApiToken = _state.value.cloudflareApiToken,
-            onProgress = { completed, total ->
-                _state.update { cur ->
-                    cur.copy(
-                        generationProgressByStory = cur.generationProgressByStory +
-                            (storyId to GenerationProgress(completed = completed, total = total, isCover = true))
-                    )
+        val coverRes = cloudGenerator.generateAllSceneCoversResult(
+            CoverArtRequest(
+                scenes = scenesToProcess,
+                destFiles = destFiles,
+                baseMotif = story.illustration.motif,
+                variationSeed = variationSeed,
+                engine = engine,
+                storyTitle = story.title,
+                storyText = story.text,
+                geminiApiKey = _state.value.geminiApiKey,
+                cloudflareAccountId = _state.value.cloudflareAccountId,
+                cloudflareApiToken = _state.value.cloudflareApiToken,
+                onProgress = { completed, total ->
+                    _state.update { cur ->
+                        cur.copy(
+                            generationProgressByStory = cur.generationProgressByStory +
+                                (storyId to GenerationProgress(completed = completed, total = total, isCover = true))
+                        )
+                    }
                 }
-            }
+            )
         )
+        val successCount = coverRes.getOrNull()?.count ?: 0
         if (successCount > 0) {
             updateStoryById(storyId) { s ->
                 val baseScenes = if (s.scenes.size == scenesToProcess.size) s.scenes else scenesToProcess
@@ -1536,8 +1551,9 @@ class SomniaViewModel : ViewModel() {
                     scenes = updatedScenes
                 )
             }
+            return Result.success(successCount)
         }
-        return successCount
+        return Result.failure(coverRes.exceptionOrNull() ?: IllegalStateException("Cover generation failed"))
     }
 
     private fun updateStoryById(storyId: String, transform: (Story) -> Story) {
