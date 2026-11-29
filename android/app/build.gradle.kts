@@ -13,8 +13,8 @@ android {
         applicationId = "com.salirezam.somnia"
         minSdk = 26
         targetSdk = 35
-        versionCode = 34
-        versionName = "0.2.2"
+        versionCode = 35
+        versionName = "0.3.0"
     }
 
     val enableAbiSplits = project.findProperty("enableAbiSplits")?.toString()?.toBoolean() ?: false
