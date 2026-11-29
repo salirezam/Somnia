@@ -12,6 +12,7 @@ import com.salirezam.somnia.data.repository.SomniaDataRepository
 import com.salirezam.somnia.data.repository.SomniaSnapshot
 import com.salirezam.somnia.local.CillaModelStatus
 import com.salirezam.somnia.local.LocalCillaMiniEngine
+import com.salirezam.somnia.work.SomniaWorkScheduler
 import org.json.JSONObject
 import java.io.File
 
@@ -39,6 +40,10 @@ class SomniaStorage(private val context: Context) {
             playlists = RoomPlaylistRepository(database.playlistDao()),
             settings = DataStoreSettingsRepository(context.applicationContext, secretStore)
         )
+    }
+
+    val workScheduler: SomniaWorkScheduler by lazy {
+        SomniaWorkScheduler(context.applicationContext)
     }
 
     suspend fun migrateAndLoadSnapshot(

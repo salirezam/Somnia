@@ -202,7 +202,8 @@ class SomniaViewModel : ViewModel() {
                 // First launch: seed Room + DataStore with default stories, voices, and playlists
                 somniaStorage.persistSnapshot(_state.value.toSnapshot())
             }
-            // Ensure every story has all 4 scenes and generate all missing scene covers first
+            // Ensure every story has all 4 scenes and generate missing offline procedural covers only.
+            // Cloud TTS synthesis is never triggered automatically on cold start (triggered explicitly by user).
             for (story in _state.value.stories) {
                 val needsSceneRebuild = story.scenes.size < 4
                 val missingCovers = needsSceneRebuild || story.scenes.any { sc ->
@@ -216,13 +217,6 @@ class SomniaViewModel : ViewModel() {
                         variationSeed = 0,
                         engine = CoverEngine.SOMNIA_CARTOON
                     )
-                }
-            }
-            // After all scene covers are ready, generate any missing default story audio
-            for (story in _state.value.stories) {
-                val missingDefaultAudio = story.audioPathForVoice(story.defaultVoiceId)?.let { !File(it).exists() } ?: true
-                if (missingDefaultAudio) {
-                    generateStoryAssets(story.id)
                 }
             }
         }
@@ -255,6 +249,10 @@ class SomniaViewModel : ViewModel() {
     private fun scheduleAutoDriveBackup() {
         val st = _state.value
         if (!st.driveBackupEnabled || st.signedInAccount == null) return
+        val somniaStorage = storage
+        // Enqueue WorkManager DriveBackupWorker with NetworkType.CONNECTED constraint so backup
+        // survives app exit and automatically runs once online with exponential backoff.
+        somniaStorage?.workScheduler?.enqueueDriveBackup(initialDelaySeconds = 3L)
         if (!isNetworkAvailableProvider()) {
             var latestState: SomniaUiState? = null
             _state.update { cur ->
@@ -269,10 +267,7 @@ class SomniaViewModel : ViewModel() {
             return
         }
         debouncedSyncJob?.cancel()
-        debouncedSyncJob = viewModelScope.launch {
-            delay(3000L)
-            performDriveBackup(showUserMessage = false)
-        }
+        debouncedSyncJob = null
     }
 
     fun onNetworkAvailable() {
@@ -1045,6 +1040,7 @@ class SomniaViewModel : ViewModel() {
     }
 
     fun cancelStoryGeneration(storyId: String) {
+        storage?.workScheduler?.cancelStoryGeneration(storyId)
         val pair = activeGenerationJobs.remove(storyId)
         pair?.second?.cancel()
         pair?.first?.cancel()

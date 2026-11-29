@@ -3,9 +3,7 @@ package com.salirezam.somnia
 import android.content.Intent
 import android.media.MediaPlayer
 import android.net.ConnectivityManager
-import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -34,8 +32,6 @@ class MainActivity : ComponentActivity() {
     private val viewModel: SomniaViewModel by viewModels()
     private lateinit var storage: SomniaStorage
     private lateinit var voiceRecorder: VoiceRecorderController
-    private var connectivityManager: ConnectivityManager? = null
-    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private var mediaPlayer: MediaPlayer? = null
     private var activeMediaFilePath: String? = null
@@ -55,26 +51,12 @@ class MainActivity : ComponentActivity() {
         val driveEngine = DriveBackupEngine()
         val shareManager = SomniaShareManager()
         val cm = getSystemService(ConnectivityManager::class.java)
-        connectivityManager = cm
         viewModel.attachCloudServices(
             authManager = authManager,
             backupEngine = driveEngine,
             somniaShareManager = shareManager,
             networkAvailableProvider = { isOnline(cm) }
         )
-
-        if (cm != null) {
-            val cb = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) {
-                    viewModel.onNetworkAvailable()
-                }
-            }
-            networkCallback = cb
-            val req = NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .build()
-            runCatching { cm.registerNetworkCallback(req, cb) }
-        }
 
         handleIncomingShareIntent(intent)
 
@@ -253,10 +235,6 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        networkCallback?.let { cb ->
-            runCatching { connectivityManager?.unregisterNetworkCallback(cb) }
-        }
-        networkCallback = null
         voiceRecorder.release()
         releaseMediaPlayer()
         tts?.stop()
