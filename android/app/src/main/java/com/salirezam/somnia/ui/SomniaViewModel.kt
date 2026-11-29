@@ -9,6 +9,8 @@ import com.salirezam.somnia.cloud.DriveBackupEngine
 import com.salirezam.somnia.cloud.GoogleAuthManager
 import com.salirezam.somnia.cloud.RemoteCheckResult
 import com.salirezam.somnia.data.SomniaStorage
+import com.salirezam.somnia.data.preferences.AppSettings
+import com.salirezam.somnia.data.repository.SomniaSnapshot
 import com.salirezam.somnia.local.CillaModelStatus
 import com.salirezam.somnia.local.LocalCillaMiniEngine
 import com.salirezam.somnia.local.LocalPersianEzafeEngine
@@ -172,10 +174,6 @@ class SomniaViewModel : ViewModel() {
     fun attachStorage(somniaStorage: SomniaStorage) {
         if (storage != null) return
         storage = somniaStorage
-        val loaded = somniaStorage.loadOrNull()
-        if (loaded != null) {
-            _state.value = loaded
-        }
         // Initialize on-device Cilla-Mini ONNX engine and unpack bundled assets if present
         somniaStorage.copyCillaModelsFromAssetsIfPresent()
         val cillaEngine = LocalCillaMiniEngine(
@@ -187,8 +185,22 @@ class SomniaViewModel : ViewModel() {
         localEzafeEngine = LocalPersianEzafeEngine(modelsRootDir = modelsRoot)
         localG2pDiacritizer = LocalPersianG2pDiacritizer(modelsRootDir = modelsRoot)
         _state.update { it.copy(cillaModelStatus = cillaEngine.inspectStatus()) }
-        // Ensure every story has all 4 scenes and generate all missing scene covers first
+
+        // Load persisted Room + DataStore state asynchronously (running one-time legacy JSON migration if needed)
         viewModelScope.launch {
+            val loadedSnapshot = somniaStorage.migrateAndLoadSnapshot(::builtInStoryDefaultText)
+            if (loadedSnapshot != null) {
+                val currentAccount = _state.value.signedInAccount
+                val currentCillaStatus = _state.value.cillaModelStatus
+                _state.value = loadedSnapshot.toUiState(SomniaUiState()).copy(
+                    signedInAccount = currentAccount,
+                    cillaModelStatus = currentCillaStatus
+                )
+            } else {
+                // First launch: seed Room + DataStore with default stories, voices, and playlists
+                somniaStorage.persistSnapshot(_state.value.toSnapshot())
+            }
+            // Ensure every story has all 4 scenes and generate all missing scene covers first
             for (story in _state.value.stories) {
                 val needsSceneRebuild = story.scenes.size < 4
                 val missingCovers = needsSceneRebuild || story.scenes.any { sc ->
@@ -214,15 +226,25 @@ class SomniaViewModel : ViewModel() {
         }
     }
 
+    private fun persistStateAsync(snapshotState: SomniaUiState) {
+        val somniaStorage = storage ?: return
+        val snapshot = snapshotState.toSnapshot()
+        viewModelScope.launch(Dispatchers.IO) {
+            somniaStorage.persistSnapshot(snapshot)
+        }
+    }
+
     private fun updateAndPersist(
         triggerCloudSync: Boolean = true,
         transform: (SomniaUiState) -> SomniaUiState
     ) {
+        var latestState: SomniaUiState? = null
         _state.update { current ->
             val updated = transform(current)
-            storage?.save(updated)
+            latestState = updated
             updated
         }
+        latestState?.let { persistStateAsync(it) }
         if (triggerCloudSync && !isSuppressingAutoSync) {
             scheduleAutoDriveBackup()
         }
@@ -232,14 +254,16 @@ class SomniaViewModel : ViewModel() {
         val st = _state.value
         if (!st.driveBackupEnabled || st.signedInAccount == null) return
         if (!isNetworkAvailableProvider()) {
+            var latestState: SomniaUiState? = null
             _state.update { cur ->
                 val next = cur.copy(
                     hasPendingCloudSync = true,
                     driveSyncState = DriveSyncState.PENDING_OFFLINE
                 )
-                storage?.save(next)
+                latestState = next
                 next
             }
+            latestState?.let { persistStateAsync(it) }
             return
         }
         debouncedSyncJob?.cancel()
@@ -1671,7 +1695,7 @@ class SomniaViewModel : ViewModel() {
                 }
                 return@launch
             }
-            val rawState = somniaStorage.readRawStateJson().orEmpty()
+            val rawState = somniaStorage.exportStateJson()
             val checkRes = engine.checkRemoteStatus(
                 accessToken = token,
                 filesDir = somniaStorage.filesDir,
@@ -1729,7 +1753,7 @@ class SomniaViewModel : ViewModel() {
                 _state.update { it.copy(driveSyncState = DriveSyncState.IDLE) }
                 return@launch
             }
-            val rawState = somniaStorage.readRawStateJson().orEmpty()
+            val rawState = somniaStorage.exportStateJson()
             val checkRes = engine.checkRemoteStatus(
                 accessToken = token,
                 filesDir = somniaStorage.filesDir,
@@ -1799,8 +1823,8 @@ class SomniaViewModel : ViewModel() {
             return
         }
 
-        somniaStorage.save(_state.value)
-        val rawState = somniaStorage.readRawStateJson().orEmpty()
+        somniaStorage.persistSnapshot(_state.value.toSnapshot())
+        val rawState = somniaStorage.exportStateJson()
         val result = engine.backupToDrive(
             accessToken = token,
             filesDir = somniaStorage.filesDir,
@@ -1863,7 +1887,7 @@ class SomniaViewModel : ViewModel() {
                 }
                 return@launch
             }
-            val localRaw = somniaStorage.readRawStateJson()
+            val localRaw = somniaStorage.exportStateJson()
             val res = engine.restoreFromDrive(
                 accessToken = token,
                 filesDir = somniaStorage.filesDir,
@@ -1876,9 +1900,12 @@ class SomniaViewModel : ViewModel() {
             res.onSuccess { restored ->
                 isSuppressingAutoSync = true
                 try {
-                    somniaStorage.writeRawStateJson(restored.mergedStateJson)
-                    val reloaded = somniaStorage.loadOrNull()
-                    if (reloaded != null) {
+                    val reloadedSnapshot = somniaStorage.importStateJson(
+                        rawJson = restored.mergedStateJson,
+                        builtInStoryTextProvider = ::builtInStoryDefaultText
+                    )
+                    if (reloadedSnapshot != null) {
+                        val reloaded = reloadedSnapshot.toUiState(SomniaUiState())
                         val account = _state.value.signedInAccount
                         val backupOn = _state.value.driveBackupEnabled
                         val mergedUi = reloaded.copy(
@@ -1898,7 +1925,7 @@ class SomniaViewModel : ViewModel() {
                             }
                         )
                         _state.value = mergedUi
-                        somniaStorage.save(mergedUi)
+                        somniaStorage.persistSnapshot(mergedUi.toSnapshot())
                     }
                 } finally {
                     isSuppressingAutoSync = false
@@ -2234,3 +2261,53 @@ private fun initialPlaylists(): List<Playlist> = listOf(
         )
     )
 )
+
+private fun SomniaUiState.toSnapshot(): SomniaSnapshot = SomniaSnapshot(
+    settings = AppSettings(
+        uiLanguage = uiLanguage,
+        themeModeName = themeMode.name,
+        activeStoryId = activeStoryId,
+        activeVoiceId = activeVoiceId,
+        selectedVoiceEngine = selectedVoiceEngine,
+        selectedCoverEngine = selectedCoverEngine,
+        geminiApiKey = geminiApiKey,
+        raaviServerUrl = raaviServerUrl,
+        raaviTimeoutSeconds = raaviTimeoutSeconds,
+        cillaModelBundleUrl = cillaModelBundleUrl,
+        cloudflareAccountId = cloudflareAccountId,
+        cloudflareApiToken = cloudflareApiToken,
+        driveBackupEnabled = driveBackupEnabled,
+        includeApiKeysInBackup = includeApiKeysInBackup,
+        hasPendingCloudSync = hasPendingCloudSync,
+        lastDriveSyncAtMs = lastDriveSyncAtMs
+    ),
+    voices = voices,
+    stories = stories,
+    playlists = playlists
+)
+
+private fun SomniaSnapshot.toUiState(defaultState: SomniaUiState = SomniaUiState()): SomniaUiState {
+    val resolvedTheme = runCatching { ThemeMode.valueOf(settings.themeModeName) }
+        .getOrDefault(ThemeMode.DARK)
+    return defaultState.copy(
+        uiLanguage = settings.uiLanguage,
+        themeMode = resolvedTheme,
+        voices = voices.ifEmpty { defaultState.voices },
+        stories = stories.ifEmpty { defaultState.stories },
+        playlists = playlists.ifEmpty { defaultState.playlists },
+        activeStoryId = settings.activeStoryId.ifBlank { defaultState.activeStoryId },
+        activeVoiceId = settings.activeVoiceId.ifBlank { defaultState.activeVoiceId },
+        selectedVoiceEngine = settings.selectedVoiceEngine,
+        selectedCoverEngine = settings.selectedCoverEngine,
+        geminiApiKey = settings.geminiApiKey,
+        raaviServerUrl = settings.raaviServerUrl,
+        raaviTimeoutSeconds = settings.raaviTimeoutSeconds,
+        cillaModelBundleUrl = settings.cillaModelBundleUrl,
+        cloudflareAccountId = settings.cloudflareAccountId,
+        cloudflareApiToken = settings.cloudflareApiToken,
+        driveBackupEnabled = settings.driveBackupEnabled,
+        includeApiKeysInBackup = settings.includeApiKeysInBackup,
+        hasPendingCloudSync = settings.hasPendingCloudSync,
+        lastDriveSyncAtMs = settings.lastDriveSyncAtMs
+    )
+}
