@@ -16,21 +16,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.salirezam.somnia.audio.VoiceRecorderController
-import com.salirezam.somnia.cloud.DriveBackupEngine
-import com.salirezam.somnia.cloud.GoogleAuthManager
-import com.salirezam.somnia.data.SomniaStorage
+import com.salirezam.somnia.di.SomniaAppContainer
 import com.salirezam.somnia.media.SomniaPlaybackClient
 import com.salirezam.somnia.model.StoryLanguage
-import com.salirezam.somnia.share.SomniaShareManager
 import com.salirezam.somnia.ui.SomniaApp
 import com.salirezam.somnia.ui.SomniaViewModel
+import com.salirezam.somnia.ui.viewmodel.AppUpdateViewModel
 import kotlinx.coroutines.delay
 import java.io.File
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
-    private val viewModel: SomniaViewModel by viewModels()
-    private lateinit var storage: SomniaStorage
+    private val appContainer: SomniaAppContainer by lazy { SomniaAppContainer(applicationContext) }
+    private val viewModel: SomniaViewModel by viewModels { appContainer.somniaViewModelFactory() }
+    private val updateViewModel: AppUpdateViewModel by viewModels()
     private lateinit var voiceRecorder: VoiceRecorderController
     private lateinit var playbackClient: SomniaPlaybackClient
 
@@ -42,7 +41,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        storage = SomniaStorage(this)
         voiceRecorder = VoiceRecorderController(this)
         playbackClient = SomniaPlaybackClient(
             context = this,
@@ -50,18 +48,6 @@ class MainActivity : ComponentActivity() {
             onDurationKnown = { durSec -> viewModel.setPlaybackDurationSeconds(durSec) }
         )
         playbackClient.connect()
-        viewModel.attachStorage(storage)
-
-        val authManager = GoogleAuthManager(applicationContext)
-        val driveEngine = DriveBackupEngine()
-        val shareManager = SomniaShareManager()
-        val cm = getSystemService(ConnectivityManager::class.java)
-        viewModel.attachCloudServices(
-            authManager = authManager,
-            backupEngine = driveEngine,
-            somniaShareManager = shareManager,
-            networkAvailableProvider = { isOnline(cm) }
-        )
 
         handleIncomingShareIntent(intent)
 
@@ -156,7 +142,8 @@ class MainActivity : ComponentActivity() {
 
             SomniaApp(
                 viewModel = viewModel,
-                storage = storage,
+                updateViewModel = updateViewModel,
+                storage = appContainer.storage,
                 voiceRecorder = voiceRecorder
             )
         }

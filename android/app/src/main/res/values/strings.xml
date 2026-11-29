@@ -14,4 +14,71 @@
     <string name="make_audio">Make audio &amp; cover</string>
     <string name="save_story">Save story</string>
     <string name="cancel">Cancel</string>
+    <string name="delete">Delete</string>
+    <string name="close">Close</string>
+    <string name="save">Save</string>
+    <string name="play">Play</string>
+    <string name="pause">Pause</string>
+    <string name="search_stories_hint">Search stories…</string>
+    <string name="update_available_banner">Update available: v%1$s</string>
+    <string name="about_somnia">About Somnia</string>
+    <string name="cloud_backup_and_share">Backup &amp; Share</string>
+
+    <!-- Plurals -->
+    <plurals name="story_count">
+        <item quantity="one">%1$d story</item>
+        <item quantity="other">%1$d stories</item>
+    </plurals>
+    <plurals name="voice_count">
+        <item quantity="one">%1$d voice</item>
+        <item quantity="other">%1$d voices</item>
+    </plurals>
+    <plurals name="scene_count">
+        <item quantity="one">%1$d scene</item>
+        <item quantity="other">%1$d scenes</item>
+    </plurals>
+    <plurals name="duration_minutes">
+        <item quantity="one">%1$d min</item>
+        <item quantity="other">%1$d mins</item>
+    </plurals>
+
+    <!-- Voice Engines -->
+    <string name="voice_engine_raavi_label">Raavi Persian TTS (Custom Server)</string>
+    <string name="voice_engine_raavi_desc">Persian neural TTS and voice cloning via dedicated Raavi server</string>
+    <string name="voice_engine_cilla_label">Cilla-Mini Local (On-Device Cloning)</string>
+    <string name="voice_engine_cilla_desc">100% offline on-device Persian zero-shot voice cloning (mehdi-hf/cilla-mini)</string>
+    <string name="voice_engine_omnivoice_label">OmniVoice (Voice Cloning)</string>
+    <string name="voice_engine_omnivoice_desc">Zero-shot voice cloning on Hugging Face OmniVoice Space</string>
+    <string name="voice_engine_pocket_label">Pocket-TTS Farsi v2 (Persian Cloning CPU)</string>
+    <string name="voice_engine_pocket_desc">Native Persian zero-shot voice cloning on CPU (nikravan/pocket-tts-farsi-v2)</string>
+    <string name="voice_engine_gemini_label">Google Studio (Gemini 3.8 Flash TTS)</string>
+    <string name="voice_engine_gemini_desc">Studio-grade expressive narration &amp; voice cloning via Gemini 3.8 Flash</string>
+    <string name="voice_engine_google_label">Google Neural TTS (Fast Cloud)</string>
+    <string name="voice_engine_google_desc">Fast, reliable neural speech synthesis without GPU queue</string>
+    <string name="voice_engine_local_sample_label">Recorded Sample / Offline Lullaby</string>
+    <string name="voice_engine_local_sample_desc">Uses your recorded clip directly or offline calm lullaby</string>
+
+    <!-- Cover Engines -->
+    <string name="cover_engine_cloudflare_label">Cloudflare FLUX AI (Free Daily Tier)</string>
+    <string name="cover_engine_cloudflare_desc">Fast, reliable FLUX.1-schnell storybook art via Cloudflare Workers AI (10k free daily Neurons)</string>
+    <string name="cover_engine_hf_flux_label">Free FLUX AI Storybook (No API Key)</string>
+    <string name="cover_engine_hf_flux_desc">High-quality 4-scene storybook art via free public FLUX.1-schnell Spaces (no key needed)</string>
+    <string name="cover_engine_gemini_label">Google Gemini Image (AI Storybook)</string>
+    <string name="cover_engine_gemini_desc">Rich 4-scene storybook illustrations tailored to your story via Gemini Image API</string>
+    <string name="cover_engine_cartoon_label">Somnia Storybook Studio (Fast Offline)</string>
+    <string name="cover_engine_cartoon_desc">Instant on-device 4-scene bedtime cartoon illustrator</string>
+    <string name="cover_engine_pollinations_label">Pollinations Cloud AI (Flux)</string>
+    <string name="cover_engine_pollinations_desc">Cloud AI image generation via Pollinations Flux endpoint</string>
+
+    <!-- Voice Moods -->
+    <string name="mood_calm">Calm (Main)</string>
+    <string name="mood_excited">Excited</string>
+    <string name="mood_scary">Mysterious / Scary</string>
+    <string name="mood_sleepy">Sleepy</string>
+
+    <!-- Status Messages -->
+    <string name="msg_generation_cancelled">Story voice generation cancelled.</string>
+    <string name="msg_no_internet">No internet connection.</string>
+    <string name="msg_drive_backup_complete">Google Drive backup complete.</string>
+    <string name="msg_drive_in_sync">Everything is already in sync with Google Drive.</string>
 </resources>

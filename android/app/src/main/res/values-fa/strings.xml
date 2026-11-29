@@ -14,4 +14,71 @@
     <string name="make_audio">ساخت صدا و تصویر قصه</string>
     <string name="save_story">ذخیره قصه</string>
     <string name="cancel">انصراف</string>
+    <string name="delete">حذف</string>
+    <string name="close">بستن</string>
+    <string name="save">ذخیره</string>
+    <string name="play">پخش</string>
+    <string name="pause">توقف</string>
+    <string name="search_stories_hint">جستجو در قصه‌ها…</string>
+    <string name="update_available_banner">نسخه جدید آماده است: v%1$s</string>
+    <string name="about_somnia">درباره سومنیا</string>
+    <string name="cloud_backup_and_share">پشتیبان و اشتراک</string>
+
+    <!-- Plurals -->
+    <plurals name="story_count">
+        <item quantity="one">%1$d قصه</item>
+        <item quantity="other">%1$d قصه</item>
+    </plurals>
+    <plurals name="voice_count">
+        <item quantity="one">%1$d صدا</item>
+        <item quantity="other">%1$d صدا</item>
+    </plurals>
+    <plurals name="scene_count">
+        <item quantity="one">%1$d صحنه</item>
+        <item quantity="other">%1$d صحنه</item>
+    </plurals>
+    <plurals name="duration_minutes">
+        <item quantity="one">%1$d دقیقه</item>
+        <item quantity="other">%1$d دقیقه</item>
+    </plurals>
+
+    <!-- Voice Engines -->
+    <string name="voice_engine_raavi_label">راوی پارسی‌گو (Raavi TTS سرور اختصاصی)</string>
+    <string name="voice_engine_raavi_desc">سنتز سریع و شبیه‌سازی صدای فارسی با سرور اختصاصی راوی</string>
+    <string name="voice_engine_cilla_label">سیلا مینی آفلاین (Cilla-Mini روی گوشی)</string>
+    <string name="voice_engine_cilla_desc">شبیه‌سازی صدای فارسی کاملاً آفلاین روی گوشی با مدل ۱۸ میلیونی Cilla-Mini</string>
+    <string name="voice_engine_omnivoice_label">OmniVoice (شبیه‌سازی صدای نمونه)</string>
+    <string name="voice_engine_omnivoice_desc">شبیه‌سازی لحن و صدای نمونه ضبط‌شده با مدل ابری OmniVoice</string>
+    <string name="voice_engine_pocket_label">Pocket-TTS Farsi v2 (شبیه‌سازی صدای فارسی CPU)</string>
+    <string name="voice_engine_pocket_desc">شبیه‌سازی صدای فارسی با مدل nikravan/pocket-tts-farsi-v2 بدون صف GPU</string>
+    <string name="voice_engine_gemini_label">گوینده استودیویی گوگل (Gemini 3.8 Flash TTS)</string>
+    <string name="voice_engine_gemini_desc">سنتز صدای باکیفیت و بازسازی صدا با مدل صوتی Gemini 3.8 Flash</string>
+    <string name="voice_engine_google_label">گوینده ابری گوگل (Google TTS)</string>
+    <string name="voice_engine_google_desc">تولید سریع و پایدار صدای قصه‌گو بدون نوبت GPU</string>
+    <string name="voice_engine_local_sample_label">نمونه ضبط‌شده / لالایی آفلاین</string>
+    <string name="voice_engine_local_sample_desc">استفاده مستقیم از فایل ضبط‌شده یا لالایی آرام آفلاین</string>
+
+    <!-- Cover Engines -->
+    <string name="cover_engine_cloudflare_label">تصویرساز ابری کلودفلر (Cloudflare FLUX رایگان)</string>
+    <string name="cover_engine_cloudflare_desc">ساخت ۴ تصویر قصه‌گوی سریع و باکیفیت با FLUX.1-schnell کلودفلر (۱۰ هزار واحد رایگان روزانه)</string>
+    <string name="cover_engine_hf_flux_label">هوش مصنوعی رایگان FLUX (بدون کلید API)</string>
+    <string name="cover_engine_hf_flux_desc">ساخت ۴ تصویر قصه‌گوی باکیفیت با مدل FLUX.1-schnell رایگان و بدون نیاز به کلید API</string>
+    <string name="cover_engine_gemini_label">تصویرساز هوشمند جمینای (Gemini Image)</string>
+    <string name="cover_engine_gemini_desc">ساخت ۴ تصویر قصه‌گوی باکیفیت و هماهنگ با متن قصه با مدل تصویری Gemini</string>
+    <string name="cover_engine_cartoon_label">تصویرساز کارتونی سومنیا (آفلاین و سریع)</string>
+    <string name="cover_engine_cartoon_desc">ساخت فوری تصاویر کارتونی ۴ صحنه‌ای روی گوشی</string>
+    <string name="cover_engine_pollinations_label">هوش مصنوعی ابری (Pollinations AI)</string>
+    <string name="cover_engine_pollinations_desc">ساخت تصویر ابری با مدل Flux (نیازمند سهمیه آزاد سرور)</string>
+
+    <!-- Voice Moods -->
+    <string name="mood_calm">آرام (اصلی)</string>
+    <string name="mood_excited">هیجان‌زده</string>
+    <string name="mood_scary">مرموز / ترسناک</string>
+    <string name="mood_sleepy">خواب‌آلود</string>
+
+    <!-- Status Messages -->
+    <string name="msg_generation_cancelled">عملیات ساخت صدا لغو شد.</string>
+    <string name="msg_no_internet">اتصال اینترنت برقرار نیست.</string>
+    <string name="msg_drive_backup_complete">پشتیبان‌گیری در Google Drive با موفقیت انجام شد.</string>
+    <string name="msg_drive_in_sync">همه داده‌ها با Google Drive همگام هستند.</string>
 </resources>
