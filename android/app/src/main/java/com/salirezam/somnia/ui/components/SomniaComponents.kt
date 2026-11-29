@@ -155,8 +155,8 @@ import com.salirezam.somnia.ui.theme.SomniaTheme
 import com.salirezam.somnia.ui.theme.ThemeMode
 import com.salirezam.somnia.ui.viewmodel.AppUpdateViewModel
 import kotlinx.coroutines.delay
-import androidx.compose.ui.res.stringResource
 import com.salirezam.somnia.ui.i18n.labelRes
+import com.salirezam.somnia.ui.i18n.localizedString
 import com.salirezam.somnia.ui.*
 import com.salirezam.somnia.ui.components.*
 import com.salirezam.somnia.ui.stories.*
@@ -304,21 +304,21 @@ internal fun SomniaBottomBar(
             selected = currentTab == SomniaTab.STORIES,
             onClick = { onSelectTab(SomniaTab.STORIES) },
             icon = { Icon(Icons.Outlined.Book, contentDescription = null) },
-            label = { Text(stringResource(SomniaTab.STORIES.labelRes())) },
+            label = { Text(localizedString(SomniaTab.STORIES.labelRes())) },
             colors = itemColors
         )
         NavigationBarItem(
             selected = currentTab == SomniaTab.PLAYLISTS,
             onClick = { onSelectTab(SomniaTab.PLAYLISTS) },
             icon = { Icon(Icons.AutoMirrored.Outlined.QueueMusic, contentDescription = null) },
-            label = { Text(stringResource(SomniaTab.PLAYLISTS.labelRes())) },
+            label = { Text(localizedString(SomniaTab.PLAYLISTS.labelRes())) },
             colors = itemColors
         )
         NavigationBarItem(
             selected = currentTab == SomniaTab.VOICES,
             onClick = { onSelectTab(SomniaTab.VOICES) },
             icon = { Icon(Icons.Outlined.MicNone, contentDescription = null) },
-            label = { Text(stringResource(SomniaTab.VOICES.labelRes())) },
+            label = { Text(localizedString(SomniaTab.VOICES.labelRes())) },
             colors = itemColors
         )
     }

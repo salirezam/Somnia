@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -15,6 +16,14 @@ import com.salirezam.somnia.model.VoiceEngine
 import com.salirezam.somnia.model.VoiceMood
 import com.salirezam.somnia.ui.SomniaTab
 import java.util.Locale
+
+val LocalLocalizedContext = compositionLocalOf<Context?> { null }
+
+@Composable
+fun localizedString(@StringRes resId: Int, vararg formatArgs: Any): String {
+    val ctx = LocalLocalizedContext.current ?: LocalContext.current
+    return if (formatArgs.isEmpty()) ctx.getString(resId) else ctx.getString(resId, *formatArgs)
+}
 
 /**
  * Typed, resource-backed UI message so ViewModels can emit localized status/error messages
@@ -50,7 +59,7 @@ fun LocalizedContextProvider(
         }
         baseContext.createConfigurationContext(config)
     }
-    CompositionLocalProvider(LocalContext provides localizedContext) {
+    CompositionLocalProvider(LocalLocalizedContext provides localizedContext) {
         content()
     }
 }
