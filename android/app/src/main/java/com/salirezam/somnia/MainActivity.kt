@@ -1,7 +1,6 @@
 package com.salirezam.somnia
 
 import android.content.Intent
-import android.media.MediaPlayer
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Bundle
@@ -20,6 +19,7 @@ import com.salirezam.somnia.audio.VoiceRecorderController
 import com.salirezam.somnia.cloud.DriveBackupEngine
 import com.salirezam.somnia.cloud.GoogleAuthManager
 import com.salirezam.somnia.data.SomniaStorage
+import com.salirezam.somnia.media.SomniaPlaybackClient
 import com.salirezam.somnia.model.StoryLanguage
 import com.salirezam.somnia.share.SomniaShareManager
 import com.salirezam.somnia.ui.SomniaApp
@@ -32,9 +32,8 @@ class MainActivity : ComponentActivity() {
     private val viewModel: SomniaViewModel by viewModels()
     private lateinit var storage: SomniaStorage
     private lateinit var voiceRecorder: VoiceRecorderController
+    private lateinit var playbackClient: SomniaPlaybackClient
 
-    private var mediaPlayer: MediaPlayer? = null
-    private var activeMediaFilePath: String? = null
     private var tts: TextToSpeech? = null
     private var ttsReady by mutableStateOf(false)
     private var lastSpokenKey: String? = null
@@ -45,6 +44,12 @@ class MainActivity : ComponentActivity() {
 
         storage = SomniaStorage(this)
         voiceRecorder = VoiceRecorderController(this)
+        playbackClient = SomniaPlaybackClient(
+            context = this,
+            onPlaybackEnded = { viewModel.onStoryPlaybackFinished() },
+            onDurationKnown = { durSec -> viewModel.setPlaybackDurationSeconds(durSec) }
+        )
+        playbackClient.connect()
         viewModel.attachStorage(storage)
 
         val authManager = GoogleAuthManager(applicationContext)
@@ -82,11 +87,7 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(state.userSeekTargetSeconds) {
                 val targetSec = state.userSeekTargetSeconds ?: return@LaunchedEffect
-                val mp = mediaPlayer
-                if (mp != null && mp.duration > 0) {
-                    val targetMs = (targetSec * 1000).coerceIn(0, mp.duration)
-                    runCatching { mp.seekTo(targetMs) }
-                }
+                playbackClient.seekToMs(targetSec * 1000L)
                 viewModel.consumeUserSeek()
             }
 
@@ -100,9 +101,15 @@ class MainActivity : ComponentActivity() {
                 if (localAudioPath != null && File(localAudioPath).exists()) {
                     tts?.stop()
                     lastSpokenKey = null
-                    playOrResumeLocalFile(localAudioPath)
+                    val voiceName = state.voiceById(state.activeVoiceId).displayName(state.uiLanguage)
+                    playbackClient.playOrResumeLocalFile(
+                        filePath = localAudioPath,
+                        title = story.title,
+                        artist = voiceName,
+                        artworkPath = story.illustration.localImagePath
+                    )
                 } else {
-                    releaseMediaPlayer()
+                    playbackClient.stopAndClear()
                     val key = "${story.id}:${state.activeVoiceId}"
                     if (ttsReady && lastSpokenKey != key) {
                         val locale = if (story.language == StoryLanguage.FA) {
@@ -127,22 +134,21 @@ class MainActivity : ComponentActivity() {
                 while (state.isPlaying) {
                     delay(250L)
                     subTicks = (subTicks + 1) % 4
-                    val mp = mediaPlayer
                     val vol = viewModel.state.value.playbackVolume
-                    if (mp != null && mp.isPlaying) {
+                    if (playbackClient.isPlaying) {
                         if (vol != lastAppliedVolume) {
-                            mp.setVolume(vol, vol)
+                            playbackClient.setVolume(vol)
                             lastAppliedVolume = vol
                         }
-                        val posMs = mp.currentPosition.toLong().coerceAtLeast(0L)
-                        val durMs = mp.duration.toLong().coerceAtLeast(1000L)
+                        val posMs = playbackClient.currentPositionMs
+                        val durMs = playbackClient.durationMs.coerceAtLeast(1000L)
                         viewModel.updatePlaybackPositionMs(posMs, durMs)
                         if (subTicks == 0) {
                             val posSec = (posMs / 1000L).toInt().coerceAtLeast(0)
                             val durSec = (durMs / 1000L).toInt().coerceAtLeast(1)
                             viewModel.tickPlaybackSecond(posSec, durSec)
                         }
-                    } else if (tts?.isSpeaking == true && subTicks == 0) {
+                    } else if (subTicks == 0) {
                         viewModel.tickPlaybackSecond()
                     }
                 }
@@ -156,54 +162,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun playOrResumeLocalFile(filePath: String) {
-        try {
-            if (activeMediaFilePath == filePath && mediaPlayer != null) {
-                if (mediaPlayer?.isPlaying == false) {
-                    mediaPlayer?.start()
-                }
-                return
-            }
-            releaseMediaPlayer()
-            mediaPlayer = MediaPlayer().apply {
-                setDataSource(filePath)
-                setOnCompletionListener {
-                    activeMediaFilePath = null
-                    viewModel.onStoryPlaybackFinished()
-                }
-                prepare()
-                val durSec = (duration / 1000).coerceAtLeast(1)
-                viewModel.setPlaybackDurationSeconds(durSec)
-                start()
-            }
-            activeMediaFilePath = filePath
-        } catch (_: Exception) {
-            releaseMediaPlayer()
-        }
-    }
-
     private fun pauseMediaAndTts() {
-        try {
-            if (mediaPlayer?.isPlaying == true) {
-                mediaPlayer?.pause()
-            }
-        } catch (_: Exception) {
-        }
+        playbackClient.pause()
         tts?.stop()
         lastSpokenKey = null
-    }
-
-    private fun releaseMediaPlayer() {
-        try {
-            mediaPlayer?.stop()
-        } catch (_: Exception) {
-        }
-        try {
-            mediaPlayer?.release()
-        } catch (_: Exception) {
-        }
-        mediaPlayer = null
-        activeMediaFilePath = null
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -215,16 +177,13 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingShareIntent(intent: Intent?) {
         if (intent == null) return
-        // Ignore re-delivered intents when reopening from Android Recents
         if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
         if (intent.action != Intent.ACTION_VIEW) return
         val uri = intent.data ?: return
-        // Strictly reject file:// and any non-content:// scheme
         if (!uri.scheme.equals("content", ignoreCase = true)) return
         val uriKey = uri.toString()
         if (uriKey == lastHandledShareUri) return
         lastHandledShareUri = uriKey
-        // Stage preview and ask user to confirm before importing anything
         viewModel.stageIncomingBundleForConfirmation(applicationContext, uri)
     }
 
@@ -236,7 +195,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         voiceRecorder.release()
-        releaseMediaPlayer()
+        // Release only the Activity's MediaController binding; SomniaPlaybackService stays alive
+        // across configuration changes and screen-off bedtime playback.
+        playbackClient.release()
         tts?.stop()
         tts?.shutdown()
         super.onDestroy()

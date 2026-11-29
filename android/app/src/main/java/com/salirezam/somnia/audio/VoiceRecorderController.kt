@@ -150,10 +150,21 @@ class VoiceRecorderController(private val context: Context) {
                 setOnCompletionListener {
                     stopPreview()
                 }
-                prepare()
-                start()
+                setOnPreparedListener { mp ->
+                    if (currentPreviewPath == filePath) {
+                        mp.start()
+                        onStateChanged(true)
+                    } else {
+                        runCatching { mp.release() }
+                    }
+                }
+                setOnErrorListener { _, _, _ ->
+                    stopPreview()
+                    onStateChanged(false)
+                    true
+                }
+                prepareAsync()
             }
-            onStateChanged(true)
         } catch (_: Exception) {
             stopPreview()
             onStateChanged(false)
